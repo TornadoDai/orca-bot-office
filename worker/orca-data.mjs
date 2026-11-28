@@ -116,6 +116,18 @@ function isBlockingState(state) {
   return state === "blocked" || state === "permission" || state === "waiting";
 }
 
+function isLiveWorkerWorktree(w) {
+  if (!w || w.isArchived) return false;
+  const st = String(w.status || "").toLowerCase();
+  if (st === "working" || st === "active") return true;
+  if (Number(w.liveTerminalCount || 0) > 0) return true;
+  const agents = Array.isArray(w.agents) ? w.agents : [];
+  return agents.some((a) => {
+    const s = String(a?.state || "").toLowerCase();
+    return s === "working" || s === "active" || isBlockingState(s);
+  });
+}
+
 function pickAgentState(agents, fallbackStatus) {
   const list = Array.isArray(agents) ? agents : [];
   let best = null;
@@ -541,10 +553,11 @@ export async function collectOfficeSnapshot(orcaBin, { showStandalone = true, fo
     if (w.bot && w.botHome) {
       homeByBot.set(w.bot, w);
     } else if (w.bot && !w.botHome) {
+      if (!isLiveWorkerWorktree(w)) continue;
       const list = workersByBot.get(w.bot) || [];
       list.push(buildWorkerItem(w));
       workersByBot.set(w.bot, list);
-    } else if (showStandalone && ((w.agents && w.agents.length > 0) || w.status === "working")) {
+    } else if (showStandalone && isLiveWorkerWorktree(w)) {
       standalone.push(buildWorkerItem(w));
     }
   }
