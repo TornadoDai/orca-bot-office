@@ -135,6 +135,48 @@
         "default": ""
       },
       {
+        "key": "windowCity",
+        "title": "Office Window Scenery (click any office window to switch city landmarks or upload/stream a custom view)",
+        "type": "string",
+        "enum": [
+          "default",
+          "shanghai",
+          "beijing",
+          "shenzhen",
+          "tokyo",
+          "newyork",
+          "custom"
+        ],
+        "default": "default"
+      },
+      {
+        "key": "windowTimeMode",
+        "title": "Office Window Time of Day (auto follows local system clock across morning, day, dusk, and night)",
+        "type": "string",
+        "enum": [
+          "auto",
+          "morning",
+          "day",
+          "dusk",
+          "night"
+        ],
+        "default": "auto"
+      },
+      {
+        "key": "windowCustomUrl",
+        "title": "Custom Window Image / Live Snapshot URL (https:// image fetched by worker)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "windowRefreshSeconds",
+        "title": "Live Window Snapshot Refresh Interval in seconds (for custom https:// URL)",
+        "type": "integer",
+        "default": 60,
+        "minimum": 30,
+        "maximum": 600
+      },
+      {
         "key": "hrBotName",
         "title": "Preferred HR / Bot-Creator Bot Name (blank = auto-detect)",
         "type": "string",

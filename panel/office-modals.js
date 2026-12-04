@@ -366,5 +366,229 @@
     drawCard();
   }
 
-  window.OfficeModals = { renderHireModal, renderOwnerAvatarModal };
+  function compressWindowImageToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Failed to read file"));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Invalid image file"));
+        img.onload = () => {
+          const maxW = 768;
+          const maxH = 360;
+          const scale = Math.min(1, maxW / img.width, maxH / img.height);
+          const cw = Math.max(120, Math.round(img.width * scale));
+          const ch = Math.max(60, Math.round(img.height * scale));
+          const c = document.createElement("canvas");
+          c.width = cw;
+          c.height = ch;
+          const ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0, cw, ch);
+          resolve(c.toDataURL("image/jpeg", 0.82));
+        };
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderWindowViewModal(ctx) {
+    const { snapshot, windowImg, tr, saveWindowView, showToast, onClose } = ctx;
+    const root = document.getElementById("modalRoot");
+    if (root?.querySelector('[data-modal-kind="windowView"]')) return;
+    const lang = tr.title === "AI 总部大楼" ? "zh" : "en";
+    const ow = window.OfficeWindows;
+    if (!ow) return;
+
+    let currentCity = snapshot?.settings?.windowCity || "default";
+    let currentTime = snapshot?.settings?.windowTimeMode || "auto";
+    let currentUrl = snapshot?.settings?.windowCustomUrl || "";
+    let currentRefresh = Number(snapshot?.settings?.windowRefreshSeconds || 60);
+    let currentImg = windowImg || null;
+    let statusHint = "";
+
+    const drawCard = () => {
+      const previewUrl = ow.renderPreviewDataUrl(currentCity, currentTime, currentImg, 360, 108);
+      const resolvedPeriod = ow.resolveTimePeriod(currentTime);
+      const resolvedTm = ow.timeMeta(resolvedPeriod);
+
+      root.innerHTML = `
+        <div class="card-backdrop" id="cardBackdrop">
+          <div class="inspector-card om-card om-wide" data-modal-kind="windowView">
+            <div class="ic-head">
+              <div class="ic-av om-av">🌇</div>
+              <div class="ic-title-wrap">
+                <div class="ic-name">${esc(tr.winModalTitle)}</div>
+                <div class="ic-meta"><span class="ic-pill">${esc(tr.winModalSub)}</span></div>
+              </div>
+              <button class="ic-close" id="icCloseBtn">×</button>
+            </div>
+
+            <div class="om-win-preview-wrap">
+              <img class="om-win-preview-img" src="${previewUrl}" alt="" />
+              <span class="om-win-preview-badge">${esc(ow.cityMeta(currentCity).icon)} ${esc(ow.cityMeta(currentCity)[lang])} · ${esc(resolvedTm.icon)} ${esc(resolvedTm[lang])}</span>
+            </div>
+
+            <div class="om-form">
+              <div class="om-field">
+                <label class="om-lbl">${esc(tr.winCityLbl)}</label>
+                <div class="om-win-grid">
+                  ${ow.CITY_PRESETS.map((c) => `
+                    <button type="button" class="om-preset-card om-win-city ${currentCity === c.id ? "active" : ""}" data-win-city="${esc(c.id)}">
+                      <span class="om-win-ico">${esc(c.icon)}</span>
+                      <span class="om-p-lbl">${esc(c[lang])}</span>
+                    </button>`).join("")}
+                </div>
+              </div>
+
+              <div class="om-field">
+                <label class="om-lbl">${esc(tr.winTimeLbl)}</label>
+                <div class="om-chips">
+                  ${ow.TIME_MODES.map((m) => `
+                    <button type="button" class="om-chip ${currentTime === m.id ? "active" : ""}" data-win-time="${esc(m.id)}">${esc(m.icon)} ${esc(m[lang])}</button>`).join("")}
+                </div>
+              </div>
+
+              <div class="om-win-custom-box">
+                <div class="om-lbl">${esc(tr.winCustomTitle)}</div>
+                <div class="om-win-url-row">
+                  <input class="om-input" id="winUrlInput" type="url" value="${esc(currentUrl)}" placeholder="${esc(tr.winUrlPh)}" />
+                  <select class="om-input om-win-sec" id="winRefreshSel" title="${esc(tr.winRefreshLbl)}">
+                    ${[30, 60, 120, 300].map((s) => `<option value="${s}" ${currentRefresh === s ? "selected" : ""}>${s}s</option>`).join("")}
+                  </select>
+                  <button type="button" class="ic-btn om-primary" id="winApplyUrlBtn">${esc(tr.winApplyUrl)}</button>
+                </div>
+                <div class="om-win-upload-row">
+                  <input type="file" id="winImgFile" accept="image/*" style="display:none" />
+                  <button type="button" class="ic-btn" id="winPickImgBtn">📁 ${esc(tr.winPickImg)}</button>
+                  ${(currentUrl || currentImg) ? `<button type="button" class="ic-btn secondary" id="winClearImgBtn">${esc(tr.winClearImg)}</button>` : ""}
+                  <span class="om-hint">${esc(statusHint || tr.winCustomHint)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="ic-actions">
+              <button type="button" class="ic-btn secondary" id="icDismissBtn">${esc(tr.btnClose)}</button>
+            </div>
+          </div>
+        </div>`;
+
+      document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") onClose(); });
+      document.getElementById("icCloseBtn")?.addEventListener("click", onClose);
+      document.getElementById("icDismissBtn")?.addEventListener("click", onClose);
+
+      root.querySelectorAll("[data-win-city]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const nextCity = btn.getAttribute("data-win-city") || "default";
+          currentCity = nextCity;
+          statusHint = "";
+          try {
+            const res = await saveWindowView({ city: currentCity, timeMode: currentTime });
+            if (res?.dataUrl) {
+              const im = new Image();
+              im.onload = () => { currentImg = im; drawCard(); };
+              im.src = res.dataUrl;
+            }
+            showToast(tr.winSavedToast, false);
+            drawCard();
+          } catch (err) {
+            showToast(tr.decSendFail(err?.message || err), true);
+          }
+        });
+      });
+
+      root.querySelectorAll("[data-win-time]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          currentTime = btn.getAttribute("data-win-time") || "auto";
+          try {
+            await saveWindowView({ city: currentCity, timeMode: currentTime });
+            showToast(tr.winSavedToast, false);
+            drawCard();
+          } catch (err) {
+            showToast(tr.decSendFail(err?.message || err), true);
+          }
+        });
+      });
+
+      document.getElementById("winApplyUrlBtn")?.addEventListener("click", async () => {
+        const urlVal = String(document.getElementById("winUrlInput")?.value || "").trim();
+        const secVal = Number(document.getElementById("winRefreshSel")?.value || 60);
+        if (!urlVal) {
+          showToast(tr.winNeedUrl, true);
+          return;
+        }
+        currentUrl = urlVal;
+        currentRefresh = secVal;
+        currentCity = "custom";
+        const btn = document.getElementById("winApplyUrlBtn");
+        if (btn) btn.disabled = true;
+        try {
+          const res = await saveWindowView({
+            city: "custom",
+            timeMode: currentTime,
+            customUrl: urlVal,
+            refreshSeconds: secVal,
+            forceFetch: true,
+          });
+          if (res?.error) {
+            statusHint = `⚠ ${res.error}`;
+            showToast(tr.decSendFail(res.error), true);
+          } else {
+            statusHint = tr.winLiveOk(secVal);
+            showToast(tr.winSavedToast, false);
+          }
+          if (res?.dataUrl) {
+            const im = new Image();
+            im.onload = () => { currentImg = im; drawCard(); };
+            im.src = res.dataUrl;
+          } else {
+            drawCard();
+          }
+        } catch (err) {
+          showToast(tr.decSendFail(err?.message || err), true);
+          if (btn) btn.disabled = false;
+        }
+      });
+
+      document.getElementById("winPickImgBtn")?.addEventListener("click", () => {
+        document.getElementById("winImgFile")?.click();
+      });
+
+      document.getElementById("winImgFile")?.addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const dataUrl = await compressWindowImageToDataUrl(file);
+          currentCity = "custom";
+          currentUrl = "";
+          statusHint = "";
+          await saveWindowView({ city: "custom", timeMode: currentTime, dataUrl });
+          const im = new Image();
+          im.onload = () => { currentImg = im; drawCard(); };
+          im.src = dataUrl;
+          showToast(tr.winSavedToast, false);
+        } catch (err) {
+          showToast(tr.decSendFail(err?.message || err), true);
+        }
+      });
+
+      document.getElementById("winClearImgBtn")?.addEventListener("click", async () => {
+        currentUrl = "";
+        currentImg = null;
+        currentCity = "default";
+        statusHint = "";
+        try {
+          await saveWindowView({ city: "default", timeMode: currentTime, clearImage: true });
+          showToast(tr.winSavedToast, false);
+          drawCard();
+        } catch (err) {
+          showToast(tr.decSendFail(err?.message || err), true);
+        }
+      });
+    };
+
+    drawCard();
+  }
+
+  window.OfficeModals = { renderHireModal, renderOwnerAvatarModal, renderWindowViewModal };
 })();

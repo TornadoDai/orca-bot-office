@@ -18,6 +18,47 @@ import {
 
 let pollTimer = null;
 let debounceTimer = null;
+let windowSnapshotTimer = null;
+
+const VALID_WINDOW_CITIES = new Set([
+  "default", "shanghai", "beijing", "shenzhen", "tokyo", "newyork", "custom",
+]);
+const VALID_WINDOW_TIME_MODES = new Set(["auto", "morning", "day", "dusk", "night"]);
+
+async function fetchLiveWindowSnapshot(rawUrl) {
+  const str = String(rawUrl || "").trim();
+  if (!str) return null;
+  let parsed;
+  try {
+    parsed = new URL(str);
+  } catch {
+    throw new Error("Invalid snapshot URL");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Only http:// or https:// image URLs are supported");
+  }
+  // Cache-bust live webcam snapshot endpoints gently
+  parsed.searchParams.set("_bo_t", String(Math.floor(Date.now() / 15000)));
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const res = await fetch(parsed.toString(), {
+      signal: ctrl.signal,
+      headers: { Accept: "image/*,*/*;q=0.8" },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ct = String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!ct.startsWith("image/")) {
+      throw new Error(`Expected image/* response, got ${ct || "unknown"}`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) throw new Error("Empty image response");
+    if (buf.length > 2 * 1024 * 1024) throw new Error("Snapshot image exceeds 2 MB limit");
+    return `data:${ct};base64,${buf.toString("base64")}`;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function copyTextToSystemClipboard(text) {
   const val = String(text ?? "");
@@ -218,6 +259,15 @@ export default function activate(orca) {
     const language = String((await orca.settings?.get?.("language").catch(() => "auto")) || "auto");
     const ownerAvatarMode = String((await orca.settings?.get?.("ownerAvatarMode").catch(() => "empty")) || "empty");
     const ownerAvatarPath = String((await orca.settings?.get?.("ownerAvatarPath").catch(() => "")) || "");
+    const rawWindowCity = String((await orca.settings?.get?.("windowCity").catch(() => "default")) || "default");
+    const windowCity = VALID_WINDOW_CITIES.has(rawWindowCity) ? rawWindowCity : "default";
+    const rawWindowTime = String((await orca.settings?.get?.("windowTimeMode").catch(() => "auto")) || "auto");
+    const windowTimeMode = VALID_WINDOW_TIME_MODES.has(rawWindowTime) ? rawWindowTime : "auto";
+    const windowCustomUrl = String((await orca.settings?.get?.("windowCustomUrl").catch(() => "")) || "").trim();
+    const windowRefreshSeconds = Math.max(
+      30,
+      Math.min(600, Number((await orca.settings?.get?.("windowRefreshSeconds").catch(() => 60)) || 60))
+    );
     const hrBotName = String((await orca.settings?.get?.("hrBotName").catch(() => "")) || "");
     const marketApiUrl = String((await orca.settings?.get?.("marketApiUrl").catch(() => "")) || "");
     const dashModules = {
@@ -235,6 +285,10 @@ export default function activate(orca) {
       language,
       ownerAvatarMode,
       ownerAvatarPath,
+      windowCity,
+      windowTimeMode,
+      windowCustomUrl,
+      windowRefreshSeconds,
       hrBotName,
       marketApiUrl,
       dashModules,
@@ -279,6 +333,10 @@ export default function activate(orca) {
           hideStaleIdleHours: opts.hideStaleIdleHours,
           language: opts.language,
           ownerAvatarMode: opts.ownerAvatarMode,
+          windowCity: opts.windowCity,
+          windowTimeMode: opts.windowTimeMode,
+          windowCustomUrl: opts.windowCustomUrl,
+          windowRefreshSeconds: opts.windowRefreshSeconds,
           hrBotName: opts.hrBotName,
           marketApiUrl: opts.marketApiUrl,
           dashModules: opts.dashModules,
@@ -365,6 +423,94 @@ export default function activate(orca) {
     }
     scheduleRefresh(150, true);
     return { ok: true, mode };
+  });
+
+  let cachedWindowImage = { url: "", dataUrl: "", fetchedAt: 0, error: "" };
+
+  async function resolveCurrentWindowImage({ force = false } = {}) {
+    const opts = await readOptions();
+    if (opts.windowCity !== "custom") {
+      return { dataUrl: "", source: "preset", error: "" };
+    }
+    if (opts.windowCustomUrl) {
+      const staleMs = opts.windowRefreshSeconds * 1000;
+      if (
+        !force &&
+        cachedWindowImage.url === opts.windowCustomUrl &&
+        cachedWindowImage.dataUrl &&
+        Date.now() - cachedWindowImage.fetchedAt < staleMs
+      ) {
+        return { dataUrl: cachedWindowImage.dataUrl, source: "liveUrl", fetchedAt: cachedWindowImage.fetchedAt, error: "" };
+      }
+      try {
+        const dataUrl = await fetchLiveWindowSnapshot(opts.windowCustomUrl);
+        cachedWindowImage = { url: opts.windowCustomUrl, dataUrl, fetchedAt: Date.now(), error: "" };
+        return { dataUrl, source: "liveUrl", fetchedAt: cachedWindowImage.fetchedAt, error: "" };
+      } catch (err) {
+        const msg = err?.message || String(err);
+        cachedWindowImage = { ...cachedWindowImage, url: opts.windowCustomUrl, error: msg };
+        return { dataUrl: cachedWindowImage.dataUrl || "", source: "liveUrl", fetchedAt: cachedWindowImage.fetchedAt, error: msg };
+      }
+    }
+    const stored = await orca.storage?.get?.("windowCustomDataUrl").catch(() => null);
+    if (typeof stored === "string" && stored.startsWith("data:image/")) {
+      return { dataUrl: stored, source: "upload", error: "" };
+    }
+    return { dataUrl: "", source: "none", error: "" };
+  }
+
+  async function resetWindowSnapshotTimer() {
+    if (windowSnapshotTimer) {
+      clearInterval(windowSnapshotTimer);
+      windowSnapshotTimer = null;
+    }
+    const opts = await readOptions();
+    if (opts.windowCity !== "custom" || !opts.windowCustomUrl) return;
+    windowSnapshotTimer = setInterval(async () => {
+      const res = await resolveCurrentWindowImage({ force: true }).catch(() => null);
+      if (res?.dataUrl) {
+        orca.panels.post("office.windowImage", res);
+      }
+    }, opts.windowRefreshSeconds * 1000);
+  }
+
+  orca.panels.handle("office.getWindowImage", async (input = {}) => {
+    return await resolveCurrentWindowImage({ force: Boolean(input.force) });
+  });
+
+  orca.panels.handle("office.setWindowView", async (input = {}) => {
+    const city = VALID_WINDOW_CITIES.has(input.city) ? input.city : "default";
+    const timeMode = VALID_WINDOW_TIME_MODES.has(input.timeMode) ? input.timeMode : "auto";
+    await orca.settings?.set?.("windowCity", city);
+    await orca.settings?.set?.("windowTimeMode", timeMode);
+    if (typeof input.customUrl === "string") {
+      const cleanUrl = input.customUrl.trim().slice(0, 1024);
+      await orca.settings?.set?.("windowCustomUrl", cleanUrl);
+      if (cleanUrl !== cachedWindowImage.url) {
+        cachedWindowImage = { url: "", dataUrl: "", fetchedAt: 0, error: "" };
+      }
+    }
+    if (input.refreshSeconds !== undefined) {
+      const sec = Math.max(30, Math.min(600, Math.round(Number(input.refreshSeconds) || 60)));
+      await orca.settings?.set?.("windowRefreshSeconds", sec);
+    }
+    if (input.clearImage) {
+      await orca.storage?.delete?.("windowCustomDataUrl").catch(() => {});
+      await orca.settings?.set?.("windowCustomUrl", "");
+      cachedWindowImage = { url: "", dataUrl: "", fetchedAt: 0, error: "" };
+    } else if (typeof input.dataUrl === "string" && input.dataUrl.startsWith("data:image/") && input.dataUrl.length < 320000) {
+      await orca.storage?.set?.("windowCustomDataUrl", input.dataUrl);
+      await orca.settings?.set?.("windowCustomUrl", "");
+      cachedWindowImage = { url: "", dataUrl: "", fetchedAt: 0, error: "" };
+    }
+    await resetWindowSnapshotTimer();
+    let imgRes = { dataUrl: "", source: "preset", error: "" };
+    if (city === "custom") {
+      imgRes = await resolveCurrentWindowImage({ force: Boolean(input.forceFetch) });
+      orca.panels.post("office.windowImage", imgRes);
+    }
+    scheduleRefresh(150, true);
+    return { ok: true, city, timeMode, ...imgRes };
   });
 
   orca.panels.handle("office.hireBot", async (input = {}) => {
@@ -587,16 +733,20 @@ export default function activate(orca) {
 
   orca.settings?.onDidChange?.(() => {
     void resetPollTimer();
+    void resetWindowSnapshotTimer();
     scheduleRefresh(200, true);
   });
 
   void refresh(true, { forceItems: true });
   void resetPollTimer();
+  void resetWindowSnapshotTimer();
 }
 
 export function deactivate() {
   if (pollTimer) clearInterval(pollTimer);
   if (debounceTimer) clearTimeout(debounceTimer);
+  if (windowSnapshotTimer) clearInterval(windowSnapshotTimer);
   pollTimer = null;
   debounceTimer = null;
+  windowSnapshotTimer = null;
 }
