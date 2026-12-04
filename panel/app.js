@@ -114,6 +114,28 @@ async function saveOwnerAvatar(payload) {
     await orcaApi.plugin.request("office.setOwnerAvatar", payload);
   }
 }
+async function saveWindowView(payload) {
+  if (!snapshot) snapshot = { settings: {} };
+  if (!snapshot.settings) snapshot.settings = {};
+  if (payload.city) snapshot.settings.windowCity = payload.city;
+  if (payload.timeMode) snapshot.settings.windowTimeMode = payload.timeMode;
+  if (typeof payload.customUrl === "string") snapshot.settings.windowCustomUrl = payload.customUrl;
+  if (payload.refreshSeconds !== undefined) snapshot.settings.windowRefreshSeconds = payload.refreshSeconds;
+  if (payload.clearImage) {
+    snapshot.settings.windowCustomUrl = "";
+    towerMgr.setWindowImage("");
+  } else if (payload.dataUrl) {
+    snapshot.settings.windowCustomUrl = "";
+    towerMgr.setWindowImage(payload.dataUrl);
+  }
+  render();
+  if (orcaApi?.plugin?.request) {
+    const res = await orcaApi.plugin.request("office.setWindowView", payload);
+    if (res?.dataUrl) towerMgr.setWindowImage(res.dataUrl);
+    return res;
+  }
+  return { ok: true };
+}
 function jumpToBotDecision(bot) {
   if (bot.selfNeedsDecision && bot.worktreeId) { void openWorkspace(bot.worktreeId, true); return; }
   const blockedW = (bot.workers || []).find((w) => w.needsDecision);
@@ -138,14 +160,19 @@ const towerMgr = new window.OfficeTowerEngine({
       renderModal();
       return;
     }
+    if (node.kind === "windowView") {
+      openCard = { kind: "windowView" };
+      renderModal();
+      return;
+    }
     openCard = node.kind === "bot"
       ? { kind: "bot", id: node.bot.id }
       : { kind: "worker", worktreeId: node.worker.worktreeId };
     renderModal();
   },
   onActorDblClick(node) {
-    if (node.kind === "ownerDesk" || node.kind === "hireDesk") {
-      openCard = { kind: node.kind === "hireDesk" ? "hire" : "ownerDesk" };
+    if (node.kind === "ownerDesk" || node.kind === "hireDesk" || node.kind === "windowView") {
+      openCard = { kind: node.kind === "hireDesk" ? "hire" : node.kind };
       renderModal();
       return;
     }
@@ -255,11 +282,16 @@ function renderTower(bots) {
       <div class="floor-canvas-wrap"><canvas class="floor-canvas" id="dnf_floor_decision"></canvas></div>
     </div>`;
 
+  const windowCity = snapshot.settings?.windowCity || "default";
+  const windowTimeMode = snapshot.settings?.windowTimeMode || "auto";
+
   specs.push({
     canvasId: "dnf_floor_decision",
     kind: "decision",
     queue: decisionQueue,
     ownerAvatarMode: snapshot.settings?.ownerAvatarMode || "empty",
+    windowCity,
+    windowTimeMode,
     lang: getLang(),
   });
 
@@ -327,6 +359,8 @@ function renderTower(bots) {
       bot: b,
       visibleWorkers,
       crossHandoffs: handoffs.filter((h) => h.from === b.id || h.to === b.id),
+      windowCity,
+      windowTimeMode,
       lang: getLang(),
     });
   });
@@ -359,6 +393,8 @@ function renderTower(bots) {
       activeSolos,
       idleSolos,
       crossHandoffs: handoffs.filter((h) => soloIds.has(h.from) || soloIds.has(h.to)),
+      windowCity,
+      windowTimeMode,
       lang: getLang(),
     });
   }
@@ -481,6 +517,12 @@ function renderModal() {
   }
   if (openCard?.kind === "ownerDesk") {
     window.OfficeModals.renderOwnerAvatarModal({ snapshot, avatars, tr: t(), saveOwnerAvatar, showToast, onClose: closeModal });
+    return;
+  }
+  if (openCard?.kind === "windowView") {
+    window.OfficeModals.renderWindowViewModal({
+      snapshot, windowImg: towerMgr.getWindowImg(), tr: t(), saveWindowView, showToast, onClose: closeModal,
+    });
     return;
   }
   window.OfficeInspector.renderModal({
@@ -694,7 +736,15 @@ async function loadAll(force = false) {
       (!force && Object.keys(avatars).length) ? Promise.resolve(avatars) : orcaApi.plugin.request("office.getAvatars", {}),
     ]);
     if (avs) { avatars = avs; towerMgr.setAvatars(avs); }
-    if (snap) { snapshot = snap; detectNewDecisions(snap); }
+    if (snap) {
+      snapshot = snap;
+      detectNewDecisions(snap);
+      if (snap.settings?.windowCity === "custom") {
+        orcaApi.plugin.request("office.getWindowImage", { force })
+          .then((res) => { if (res?.dataUrl) towerMgr.setWindowImage(res.dataUrl); })
+          .catch(() => {});
+      }
+    }
     render();
   } catch (err) {
     console.error("loadAll failed:", err);
@@ -768,6 +818,9 @@ window.addEventListener("resize", () => {
 if (orcaApi?.plugin?.on) {
   orcaApi.plugin.on("office.snapshot", (snap) => {
     if (snap) { snapshot = snap; detectNewDecisions(snap); render(); }
+  });
+  orcaApi.plugin.on("office.windowImage", (res) => {
+    if (res?.dataUrl) towerMgr.setWindowImage(res.dataUrl);
   });
 }
 if (orcaApi?.on) {

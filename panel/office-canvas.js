@@ -31,6 +31,7 @@
       this.hoveredId = null;
       this.phase = Math.random() * 6;
       this.needsAnimation = false;
+      this.bakedTimePeriod = null;
       this._bindEvents();
       this.layoutAndBake();
     }
@@ -149,9 +150,25 @@
       this.drawDynamic();
     }
 
+    _bakeWindowOverlay(ctx, floorKind) {
+      if (!window.OfficeWindows) return;
+      const city = this.spec.windowCity || "default";
+      const timeMode = this.spec.windowTimeMode || "auto";
+      this.bakedTimePeriod = window.OfficeWindows.resolveTimePeriod(timeMode);
+      window.OfficeWindows.drawFloorWindowScenery(ctx, {
+        floorKind,
+        W: this.W,
+        wallH: this.wallH,
+        city,
+        timeMode,
+        customImg: this.shared.getWindowImg?.() || null,
+      });
+    }
+
     _bakeDecisionBg(ctx) {
       const { W, H, wallH } = this;
       drawTwoSliceBackdrop(ctx, this.shared.getBgPlate("queue"), W, wallH, H, 0.62, "#2d323e", "#382c25");
+      this._bakeWindowOverlay(ctx, "queue");
       drawDecisionFloorDecor(ctx, W, wallH, H);
       drawFloorElevatorBadge(ctx, W, wallH, "TOP", false, this.spec.lang);
     }
@@ -160,6 +177,7 @@
       const { W, H, wallH } = this;
       const tint = TEAM_TINTS[hashStr(this.spec.bot.name || this.spec.bot.id) % TEAM_TINTS.length];
       drawTwoSliceBackdrop(ctx, this.shared.getBgPlate("studio"), W, wallH, H, 0.56, "#293242", "#262d3a");
+      this._bakeWindowOverlay(ctx, "studio");
 
       // Super subtle floor mood tint (keeps painted office glass partition, whiteboard & plants 100% crisp!)
       ctx.fillStyle = tint.tint;
@@ -170,7 +188,25 @@
     _bakeLoungeBg(ctx) {
       const { W, H, wallH } = this;
       drawTwoSliceBackdrop(ctx, this.shared.getBgPlate("lounge"), W, wallH, H, 0.56, "#362b24", "#3d2f24");
+      this._bakeWindowOverlay(ctx, "lounge");
       drawFloorElevatorBadge(ctx, W, wallH, "1F", (this.spec.crossHandoffs || []).length > 0, this.spec.lang);
+    }
+
+    _registerWindowHitBoxes(ctx, floorKind) {
+      if (!window.OfficeWindows) return;
+      const boxes = window.OfficeWindows.getWindowHitBoxes(floorKind, this.W, this.wallH);
+      const winId = `window:${floorKind}`;
+      for (const box of boxes) {
+        this.hitNodes.push({ id: winId, kind: "windowView", floorKind, dotHit: null, box });
+      }
+      if (this.hoveredId === winId) {
+        window.OfficeWindows.drawWindowHoverPill(
+          ctx, floorKind, this.W, this.wallH,
+          this.spec.windowCity || "default",
+          this.spec.windowTimeMode || "auto",
+          this.spec.lang
+        );
+      }
     }
 
     drawDynamic() {
@@ -189,6 +225,9 @@
       const { W, H, wallH } = this;
       const queue = this.spec.queue || [];
       const lang = this.spec.lang;
+
+      // Register panoramic window hit boxes first so desks & queueing actors always win clicks on top
+      this._registerWindowHitBoxes(ctx, "queue");
 
       // Live real-time analog wall clock synced to local system time
       drawLiveWallClock(ctx, W, wallH);
@@ -281,6 +320,7 @@
 
     _drawTeamDynamic(ctx) {
       const { W, wallH } = this;
+      this._registerWindowHitBoxes(ctx, "studio");
       const b = this.spec.bot;
       const workers = this.spec.visibleWorkers || [];
       const lang = this.spec.lang;
@@ -404,6 +444,7 @@
 
     _drawLoungeDynamic(ctx) {
       const { W, H, wallH } = this;
+      this._registerWindowHitBoxes(ctx, "lounge");
       const active = this.spec.activeSolos || [];
       const idle = this.spec.idleSolos || [];
       const lang = this.spec.lang;
@@ -493,6 +534,8 @@
       this.handlers = handlers;
       this.avatarImgs = new Map();
       this.bgPlates = new Map();
+      this.windowImg = null;
+      this.windowImgSrc = "";
       this.scenes = [];
       this.timerId = null;
       this.clockTimerId = null;
@@ -502,6 +545,7 @@
       this.shared = {
         getAvatarImg: (id, name) => this.avatarImgs.get(id) || this.avatarImgs.get(name) || null,
         getBgPlate: (key) => this.bgPlates.get(key) || null,
+        getWindowImg: () => this.windowImg,
         onRedDotClick: (n) => this.handlers.onRedDotClick?.(n),
         onActorClick: (n) => this.handlers.onActorClick?.(n),
         onActorDblClick: (n) => this.handlers.onActorDblClick?.(n),
@@ -549,6 +593,28 @@
       }
     }
 
+    setWindowImage(src) {
+      const next = String(src || "");
+      if (next === this.windowImgSrc) return;
+      this.windowImgSrc = next;
+      if (!next) {
+        this.windowImg = null;
+        this.scenes.forEach((s) => s.layoutAndBake());
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        if (this.windowImgSrc !== next) return;
+        this.windowImg = img;
+        this.scenes.forEach((s) => s.layoutAndBake());
+      };
+      img.src = next;
+    }
+
+    getWindowImg() {
+      return this.windowImg;
+    }
+
     mount(specs) {
       this.pause();
       this.scenes = [];
@@ -588,11 +654,18 @@
           }
         }, 280);
       }
-      // Ultra-lightweight 10s wall clock tick even when TOP floor queue is calm (0 active anims)
-      if (!this.clockTimerId && this.scenes.some((s) => s.spec.kind === "decision" && !s.needsAnimation)) {
+      // Ultra-lightweight 10s wall clock + automatic time-of-day window period check
+      if (!this.clockTimerId && this.scenes.length > 0) {
         this.clockTimerId = setInterval(() => {
           if (document.hidden) { this.pause(); return; }
           for (const s of this.scenes) {
+            if (window.OfficeWindows) {
+              const curPeriod = window.OfficeWindows.resolveTimePeriod(s.spec.windowTimeMode || "auto");
+              if (s.bakedTimePeriod && curPeriod !== s.bakedTimePeriod) {
+                s.layoutAndBake();
+                continue;
+              }
+            }
             if (s.spec.kind === "decision" && !s.needsAnimation) s.drawDynamic();
           }
         }, 10000);
