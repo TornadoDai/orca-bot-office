@@ -775,3 +775,17 @@
 .mkt-team-toggles input { accent-color: #34d399; margin: 0; }
 :root.light .mkt-team-badge { color: #3730a3; background: rgba(99, 102, 241, 0.14); border-color: rgba(99, 102, 241, 0.38); }
 :root.light .mkt-collab-box { background: rgba(99, 102, 241, 0.08); }
+
+/* Read-only Mirror / Offline Notice & Readonly Like State */
+.mkt-readonly-bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-radius: 10px;
+  font-size: 11px; line-height: 1.45; background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(251, 113, 133, 0.42); color: #fecdd3;
+}
+.mkt-ro-body { flex: 1; min-width: 0; }
+.mkt-ro-reason { margin-top: 2px; font-size: 10px; opacity: 0.85; word-break: break-word; }
+.mkt-ro-btn { flex-shrink: 0; white-space: nowrap; }
+.mkt-like-btn.readonly { opacity: 0.62; border-style: dashed; }
+.mkt-like-btn.readonly:hover { border-color: rgba(251, 191, 36, 0.6); color: #fde68a; }
+:root.light .mkt-readonly-bar { background: rgba(244, 63, 94, 0.08); color: #9f1239; border-color: rgba(225, 29, 72, 0.35); }
+:root.light .mkt-like-btn.readonly:hover { color: #92400e; }
