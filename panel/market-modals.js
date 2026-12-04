@@ -83,8 +83,40 @@
     return blocks.length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${blocks.join("")}</div>` : "";
   }
 
+  function formatPublishError(err, zh) {
+    const raw = String(err?.message || err || "Unknown error");
+    const isNet = /fetch failed|timed out|timeout|network|proxy|econn|enotfound|etimedout|eai_again|socket|tls|ssl|connect/i.test(raw);
+    if (isNet) {
+      return zh
+        ? `上架失败（无法连接人才市场 API）：${raw}。请检查网络或系统代理设置后重试。`
+        : `Publish failed (cannot reach Talent Market API): ${raw}. Check your network or system proxy settings and retry.`;
+    }
+    return zh ? `上架失败：${raw}` : `Publish failed: ${raw}`;
+  }
+
+  function renderReadonlyModalBar({ id, btnId, sourceMode, apiError, zh, isPublish = false }) {
+    const isMirror = sourceMode === "mirror";
+    const text = isPublish
+      ? (zh
+        ? (isMirror ? "当前处于只读镜像模式（无法连接市场 API），暂无法上架。请检查网络或系统代理后重试。" : "当前无法连接人才市场 API，暂无法上架。请检查网络或系统代理后重试。")
+        : (isMirror ? "Read-only mirror mode (Market API unreachable) — publishing is unavailable. Check network/system proxy and retry." : "Cannot reach Market API — check network/system proxy and retry."))
+      : (zh
+        ? (isMirror ? "当前处于只读镜像模式（无法连接市场 API），可正常查看简历与一键招聘，暂不支持点赞、举报或删除。" : "当前未连接市场 API（离线模式），可查看与招聘，暂不支持点赞或交互操作。")
+        : (isMirror ? "Read-only mirror mode (Market API unreachable): you can review & hire, while upvoting, reporting, and deleting are unavailable." : "Market API unreachable (offline mode): upvoting and write actions are unavailable."));
+    const reason = apiError ? `<div class="mkt-ro-reason">${esc(String(apiError).slice(0, 160))}</div>` : "";
+    return `
+      <div class="mkt-readonly-bar" id="${id}" style="margin-top:8px">
+        <span>⚠️</span>
+        <div class="mkt-ro-body"><div>${text}</div>${reason}</div>
+        <button type="button" class="mkt-btn-ghost mkt-ro-btn" id="${btnId}">↻ ${zh ? "刷新重试" : "Retry"}</button>
+      </div>`;
+  }
+
   function renderMarketDetailModal(ctx) {
-    const { bot, lang, liveWritable, engPillHtml, onLike, onHire, onCustomizeOfficial, onReport, onDelete, onOpenExternal, showToast, onClose } = ctx;
+    const {
+      bot, lang, liveWritable, sourceMode = "offline", apiError = "", engPillHtml,
+      onLike, onHire, onRefresh, onCustomizeOfficial, onReport, onDelete, onOpenExternal, showToast, onClose,
+    } = ctx;
     const root = document.getElementById("modalRoot");
     if (!root || !bot) return;
     const zh = lang === "zh";
@@ -137,6 +169,8 @@
             <button class="ic-close" id="icCloseBtn">×</button>
           </div>
 
+          ${!liveWritable && !isOfficial ? renderReadonlyModalBar({ id: "mktDetailRoBar", btnId: "mktDetailRetryBtn", sourceMode, apiError, zh }) : ""}
+
           <div class="mkt-safety">
             <span>🛡️</span>
             <span>${isOfficial
@@ -167,7 +201,7 @@
             ${isOfficial
               ? `<button type="button" class="mkt-btn-ghost" id="mktCustomizeTplBtn">⚙️ ${zh ? "定制参数后招入" : "Customize First"}</button>
                  <button type="button" class="mkt-btn-primary" id="mktDetailHireBtn">⚡ ${zh ? "直接弹出创建卡" : "Hire Template"}</button>`
-              : `<button type="button" class="mkt-like-btn ${bot.liked ? "liked" : ""}" id="mktDetailLikeBtn">👍 <span>${bot.likesCount || 0}</span></button>
+              : `<button type="button" class="mkt-like-btn ${bot.liked ? "liked" : ""} ${liveWritable ? "" : "readonly"}" id="mktDetailLikeBtn" title="${esc(liveWritable ? "" : (zh ? "只读模式暂不支持点赞，请检查网络或代理后刷新" : "Read-only mode — check network/proxy and refresh to upvote"))}">👍 <span>${bot.likesCount || 0}</span></button>
                  <button type="button" class="mkt-btn-primary" id="mktDetailHireBtn">⚡ ${zh ? "立即招聘入职" : "Hire into Orca"}</button>`}
           </div>
         </div>
@@ -192,6 +226,18 @@
       }
     });
     document.getElementById("mktOpenPageBtn")?.addEventListener("click", () => { if (bot.marketShareUrl) onOpenExternal?.(bot.marketShareUrl); });
+    document.getElementById("mktDetailRetryBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (!onRefresh) return;
+      if (btn) { btn.disabled = true; btn.textContent = zh ? "⏳ 检测中…" : "⏳ Retrying…"; }
+      const fresh = await onRefresh();
+      if (fresh?.liveWritable) {
+        showToast(zh ? "✓ 已重新连接实时人才市场，现在可以点赞与互动" : "✓ Reconnected to live Talent Market!", false);
+      } else {
+        showToast(zh ? "仍无法连接市场 API，请检查网络或系统代理设置" : "Still unable to reach Market API — check network/proxy", true);
+        if (btn) { btn.disabled = false; btn.textContent = zh ? "↻ 刷新重试" : "↻ Retry"; }
+      }
+    });
     document.getElementById("mktDetailLikeBtn")?.addEventListener("click", async () => {
       await onLike(bot);
       const btn = document.getElementById("mktDetailLikeBtn");
@@ -358,7 +404,10 @@
   }
 
   function renderMarketPublishModal(ctx) {
-    const { localBots, lang, liveWritable, apiConfigured, onPrepareLocal, onRandomAvatar, onPublish, onOpenExternal, showToast, onClose } = ctx;
+    const {
+      localBots, lang, liveWritable, sourceMode = "offline", apiError = "", apiConfigured,
+      onRefresh, onPrepareLocal, onRandomAvatar, onPublish, onOpenExternal, showToast, onClose,
+    } = ctx;
     const root = document.getElementById("modalRoot");
     if (!root || root.querySelector('[data-modal-kind="marketPublish"]')) return;
     const zh = lang === "zh";
@@ -379,9 +428,11 @@
             <button class="ic-close" id="icCloseBtn">×</button>
           </div>
 
-          ${!liveWritable ? `<div class="mkt-safety"><span>⚠️</span><span>${zh
-            ? (apiConfigured ? "当前处于 CDN 离线镜像只读模式，请检查网络或代理后再发布。" : "尚未配置人才市场 API 地址。")
-            : (apiConfigured ? "Read-only CDN mirror mode — check network/proxy to publish." : "Market API URL not configured.")}</span></div>` : ""}
+          ${!liveWritable
+            ? (apiConfigured
+              ? renderReadonlyModalBar({ id: "mktPubRoBar", btnId: "mktPubRetryBtn", sourceMode, apiError, zh, isPublish: true })
+              : `<div class="mkt-safety"><span>⚠️</span><span>${zh ? "尚未配置人才市场 API 地址。" : "Market API URL not configured."}</span></div>`)
+            : ""}
 
           <div class="mkt-mode-seg" id="mktPubModeSeg">
             <button type="button" class="mkt-mode-btn active" data-pub-mode="bot">🤖 ${zh ? "单个 Bot" : "Single Bot"}</button>
@@ -608,6 +659,21 @@
     document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") onClose(); });
     document.getElementById("icCloseBtn")?.addEventListener("click", onClose);
     document.getElementById("icDismissBtn")?.addEventListener("click", onClose);
+    document.getElementById("mktPubRetryBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (!onRefresh) return;
+      if (btn) { btn.disabled = true; btn.textContent = zh ? "⏳ 检测中…" : "⏳ Retrying…"; }
+      const fresh = await onRefresh();
+      if (fresh?.liveWritable) {
+        document.getElementById("mktPubRoBar")?.remove();
+        const submitEl = document.getElementById("mktSubmitPubBtn");
+        if (submitEl) submitEl.disabled = false;
+        showToast(zh ? "✓ 已连接实时人才市场，可以直接上架" : "✓ Connected to live Talent Market — ready to publish", false);
+      } else {
+        showToast(zh ? "仍无法连接市场 API，请检查网络或系统代理设置" : "Still unable to reach Market API — check network/proxy", true);
+        if (btn) { btn.disabled = false; btn.textContent = zh ? "↻ 刷新重试" : "↻ Retry"; }
+      }
+    });
     root.querySelectorAll("[data-mcat]").forEach((btn) => btn.addEventListener("click", () => setCat(btn.getAttribute("data-mcat"))));
     document.getElementById("mktLocalPick")?.addEventListener("change", (e) => void loadBotDraft(e.target.value));
     document.getElementById("mktShuffleAvBtn")?.addEventListener("click", async () => {
@@ -698,7 +764,7 @@
           onClose();
         }
       } catch (err) {
-        showToast(String(err?.message || err), true);
+        showToast(formatPublishError(err, zh), true);
         if (btn) {
           btn.disabled = false;
           btn.textContent = pubMode === "team" ? (zh ? "⚡ 一键生成组合分享链接并上架" : "⚡ Generate Squad Link & Publish") : (zh ? "⚡ 一键生成分享链接并上架" : "⚡ Generate Share Link & Publish");

@@ -135,6 +135,46 @@
     });
   }
 
+  function formatReadonlyLikeMsg(zh, srcMode) {
+    if (srcMode === "mirror") {
+      return zh
+        ? "当前处于只读镜像模式（无法连接人才市场 API），暂不支持点赞。请检查网络或系统代理后刷新重试。"
+        : "Read-only mirror mode (Talent Market API unreachable) — upvoting is unavailable. Check your network or system proxy and refresh to retry.";
+    }
+    return zh
+      ? "当前未连接人才市场 API（离线模式），暂不支持点赞。请检查网络或系统代理后刷新重试。"
+      : "Market API unreachable (offline mode) — upvoting is unavailable. Check your network or system proxy and refresh to retry.";
+  }
+
+  function formatNetErrHint(err, zh, prefixZh, prefixEn) {
+    const raw = String(err?.message || err || "Unknown error");
+    const isNet = /fetch failed|timed out|timeout|network|proxy|econn|enotfound|etimedout|eai_again|socket|tls|ssl|connect/i.test(raw);
+    if (isNet) {
+      return zh
+        ? `${prefixZh}（无法连接市场 API）：${raw}。请检查网络或系统代理后重试。`
+        : `${prefixEn} (cannot reach Market API): ${raw}. Check your network or system proxy and retry.`;
+    }
+    return zh ? `${prefixZh}：${raw}` : `${prefixEn}: ${raw}`;
+  }
+
+  function renderReadonlyNoticeHtml({ srcMode, apiError, zh }) {
+    const isMirror = srcMode === "mirror";
+    const msg = isMirror
+      ? (zh
+        ? "当前处于只读镜像模式（无法连接人才市场 API），可浏览与一键招聘，暂不支持点赞、发布或删除。请检查网络或系统代理后重试。"
+        : "Read-only mirror mode (Market API unreachable): you can browse & 1-click hire, while upvoting, publishing, and deleting require live API access. Check network/system proxy and retry.")
+      : (zh
+        ? "当前无法连接人才市场 API，仅展示内置官方模板。请检查网络或系统代理后刷新重试。"
+        : "Cannot reach Talent Market API — showing built-in official templates only. Check network/system proxy and refresh to retry.");
+    const reasonHtml = apiError ? `<div class="mkt-ro-reason">${esc(String(apiError).slice(0, 180))}</div>` : "";
+    return `
+      <div class="mkt-readonly-bar">
+        <span>⚠️</span>
+        <div class="mkt-ro-body"><div>${msg}</div>${reasonHtml}</div>
+        <button type="button" class="mkt-btn-ghost mkt-ro-btn" id="mktReadonlyRetryBtn">↻ ${zh ? "刷新重试" : "Refresh & Retry"}</button>
+      </div>`;
+  }
+
   function renderMarketView(container, ctx) {
     if (!container) return;
     const {
@@ -221,7 +261,7 @@
                   <div class="mkt-metrics">
                     ${isOfficial
                       ? `<span class="mkt-hire-cnt">🏛️ ${zh ? "Orca 原生内置" : "Built-in template"}</span>`
-                      : `<button type="button" class="mkt-like-btn ${b.liked ? "liked" : ""}" data-mkt-like="${esc(b.id)}">👍 <span>${b.likesCount || 0}</span></button>
+                      : `<button type="button" class="mkt-like-btn ${b.liked ? "liked" : ""} ${liveWritable ? "" : "readonly"}" data-mkt-like="${esc(b.id)}" title="${esc(liveWritable ? "" : (zh ? "只读模式暂不支持点赞，请检查网络或代理后刷新" : "Read-only mode — check network/proxy and refresh to upvote"))}">👍 <span>${b.likesCount || 0}</span></button>
                          <span class="mkt-hire-cnt">👥 ${zh ? `已招 ${b.hiresCount || 0}` : `${b.hiresCount || 0} hires`}</span>`}
                   </div>
                   <div style="display:flex;align-items:center;gap:5px">
@@ -272,6 +312,8 @@
         </div>
       </div>
 
+      ${marketData && !liveWritable ? renderReadonlyNoticeHtml({ srcMode, apiError: marketData?.apiError || marketData?.error || "", zh }) : ""}
+
       <div class="mkt-safety">
         <span>🛡️</span>
         <span>${zh
@@ -301,6 +343,7 @@
     container.querySelector("#mktEmptyPubBtn")?.addEventListener("click", onOpenPublish);
     container.querySelector("#mktEmptyLocalBtn")?.addEventListener("click", onOpenLocalHire);
     container.querySelector("#mktHeroRefreshBtn")?.addEventListener("click", onRefresh);
+    container.querySelector("#mktReadonlyRetryBtn")?.addEventListener("click", onRefresh);
     container.querySelector("#mktHeroBackBtn")?.addEventListener("click", onBackOffice);
 
     const searchEl = container.querySelector("#mktSearchInput");
@@ -404,6 +447,10 @@
 
     const handleLike = async (bot) => {
       const zh = getLang() === "zh";
+      if (!marketData?.liveWritable) {
+        showToast(formatReadonlyLikeMsg(zh, marketData?.sourceMode || "offline"), true);
+        return;
+      }
       try {
         const res = await orcaApi.plugin.request("office.marketLike", { id: bot.id });
         if (res?.ok) {
@@ -412,7 +459,7 @@
           renderApp();
         }
       } catch (err) {
-        showToast(zh ? `点赞失败：${err?.message || err}` : `Like failed: ${err?.message || err}`, true);
+        showToast(formatNetErrHint(err, zh, "点赞失败", "Like failed"), true);
       }
     };
 
@@ -615,9 +662,12 @@
           bot: openCard.bot,
           lang: getLang(),
           liveWritable: Boolean(marketData?.liveWritable),
+          sourceMode: marketData?.sourceMode || "offline",
+          apiError: marketData?.apiError || marketData?.error || "",
           engPillHtml,
           onLike: handleLike,
           onHire: handleHire,
+          onRefresh: () => load(true),
           onCustomizeOfficial: customizeOfficial,
           onReport: handleReport,
           onDelete: handleDelete,
@@ -632,7 +682,10 @@
           localBots: marketData?.localBots || [],
           lang: getLang(),
           liveWritable: Boolean(marketData?.liveWritable),
+          sourceMode: marketData?.sourceMode || "offline",
+          apiError: marketData?.apiError || marketData?.error || "",
           apiConfigured: Boolean(marketData?.apiConfigured),
+          onRefresh: () => load(true),
           onPrepareLocal: handlePrepareLocal,
           onRandomAvatar: handleRandomAvatar,
           onPublish: handlePublish,

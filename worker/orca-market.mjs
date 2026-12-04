@@ -4,8 +4,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { renderEmojiAvatarDataUrl, renderMascotAvatarDataUrl } from "./orca-avatars.mjs";
+import {
+  fetchJsonWithTimeout,
+  parseScutilProxyOutput,
+  parseWindowsProxyRegOutput,
+  resolveProxyForUrl,
+  shouldBypassProxy,
+} from "./orca-http.mjs";
 import { collectOfficialMarketTemplates } from "./orca-official-templates.mjs";
 import { buildRandomMascotAvatar } from "./orca-sanitizer.mjs";
+
+export {
+  fetchJsonWithTimeout,
+  parseScutilProxyOutput,
+  parseWindowsProxyRegOutput,
+  resolveProxyForUrl,
+  shouldBypassProxy,
+};
 
 const SHARE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const ORCA_SHARE_HOSTS = new Set(["app.orca.dev", "share.orca.dev", "share.onorca.dev"]);
@@ -47,20 +62,6 @@ export async function getOrCreateClientId(storage) {
     return fresh;
   } catch {
     return crypto.createHash("sha256").update(os.homedir()).digest("hex").slice(0, 32);
-  }
-}
-
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...options, signal: ctrl.signal });
-    const text = await res.text();
-    let json = null;
-    try { json = text ? JSON.parse(text) : null; } catch {}
-    return { ok: res.ok, status: res.status, json, text };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -246,6 +247,7 @@ export async function fetchMarketCatalog({ apiUrl = "", clientId = "", orcaBin =
     apiConfigured: Boolean(cleanApi),
     apiUrl: cleanApi,
     error: data ? "" : error,
+    apiError: liveWritable ? "" : error,
     updatedAt: data?.updatedAt || now,
     stats,
     bots,

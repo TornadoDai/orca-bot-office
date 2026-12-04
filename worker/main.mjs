@@ -77,6 +77,131 @@ function formatStatusBar(summary) {
   };
 }
 
+function buildTeamHireLines({ name, purpose, collaboration, teamMembers, isZh }) {
+  const lines = [
+    isZh
+      ? `【Owner 在 Bot Office 人才市场招入了一个 Bot 组合小队（共 ${teamMembers.length} 位）】`
+      : `[Owner hired a Bot Squad (${teamMembers.length} Bots) from Bot Talent Market]`,
+  ];
+  if (name) lines.push(`${isZh ? "小队名称" : "Squad Name"}: ${name}`);
+  if (purpose) lines.push(`${isZh ? "小队目标" : "Squad Purpose"}: ${purpose}`);
+  if (collaboration) lines.push(`${isZh ? "协作分工与交接流程" : "Collaboration & Handoff"}: ${collaboration}`);
+  lines.push("");
+  teamMembers.forEach((m, idx) => {
+    lines.push(`--- ${idx + 1}. ${m.name}${m.role ? ` (${m.role})` : ""} [${m.agentHint || "claude"}] ---`);
+    if (m.purpose) lines.push(`${isZh ? "职责" : "Purpose"}: ${m.purpose}`);
+    if (m.automations?.length) {
+      const autoText = m.automations.map((a) => `${a.name} (${a.rrule})`).join("; ");
+      lines.push(`${isZh ? "定时任务" : "Automations"}: ${autoText}`);
+    }
+    if (m.skills?.length) lines.push(`${isZh ? "技能" : "Skills"}: ${m.skills.map((s) => s.name).join(", ")}`);
+    if (m.tools?.length) lines.push(`${isZh ? "工具/MCP" : "Tools"}: ${m.tools.map((t) => t.name).join(", ")}`);
+    if (m.memory?.length) lines.push(`${isZh ? "记忆参考" : "Memory"}: ${m.memory.map((x) => x.topic).join(", ")}`);
+    if (m.soulMd) lines.push(`SOUL:\n${String(m.soulMd).slice(0, 1200)}`);
+    lines.push("");
+  });
+  lines.push(
+    isZh
+      ? "请按以上小队成员清单，依次执行 `orca bot create --offer` 为每位成员弹出 Orca 原生创建确认卡片，并在说明中标注他们之间的小队协作分工（无需用 orchestration reply 回复 Bot Office）。"
+      : "Please sequentially run `orca bot create --offer` for each selected squad member above so the owner gets native Create Bot cards, noting their cross-bot collaboration roles (do not run orchestration reply back to Bot Office)."
+  );
+  return lines;
+}
+
+function buildOfferHireLines({ name, purpose, template, worktree, watches, doesText, reports, bundle, soulMd, isZh }) {
+  const lines = [
+    isZh
+      ? "【Owner 在 Bot Office 发起了新 Bot 创建请求（直接出创建卡）】"
+      : "[Owner requested a new Bot from Bot Office — Direct Create Card]",
+  ];
+  if (name) lines.push(`${isZh ? "名称" : "Name"}: ${name}`);
+  if (purpose) lines.push(`${isZh ? "一句话职责" : "Purpose"}: ${purpose}`);
+  if (template) lines.push(`${isZh ? "模板" : "Template"}: ${template}`);
+  if (worktree) lines.push(`${isZh ? "绑定工作区" : "Worktree"}: ${worktree}`);
+  if (watches) lines.push(`${isZh ? "关注/监听" : "Watches"}: ${watches}`);
+  if (doesText) lines.push(`${isZh ? "负责执行" : "Does"}: ${doesText}`);
+  if (reports) lines.push(`${isZh ? "汇报方式" : "Reports"}: ${reports}`);
+  if (bundle?.automations?.length) {
+    const autoText = bundle.automations.map((a) => `${a.name} (${a.rrule})`).join("; ");
+    lines.push(`${isZh ? "附带定时任务" : "Included Automations"}: ${autoText}`);
+  }
+  if (bundle?.skills?.length) {
+    lines.push(`${isZh ? "附带技能" : "Included Skills"}: ${bundle.skills.map((s) => s.name).join(", ")}`);
+  }
+  if (bundle?.tools?.length) {
+    lines.push(`${isZh ? "附带工具/MCP" : "Included Tools"}: ${bundle.tools.map((t) => t.name).join(", ")}`);
+  }
+  if (bundle?.memory?.length) {
+    lines.push(`${isZh ? "附带脱敏记忆参考" : "Included Memory Playbooks"}: ${bundle.memory.map((m) => m.topic).join(", ")}`);
+  }
+  if (bundle?.settings?.setupNote) {
+    lines.push(`${isZh ? "配置说明" : "Setup Note"}: ${bundle.settings.setupNote}`);
+  }
+  if (soulMd) {
+    lines.push("", isZh ? "参考 SOUL.md（已脱敏）：" : "Reference SOUL.md (sanitized):", soulMd);
+  }
+  lines.push(
+    "",
+    isZh
+      ? "请直接按以上信息执行 `orca bot create --offer` 弹出 Orca 原生建 Bot 确认卡片（补全必要参数即可，无需用 orchestration reply 回复 Bot Office）。"
+      : "Please directly run `orca bot create --offer` with the details above to show the native Create Bot confirmation card (do not run orchestration reply back to Bot Office)."
+  );
+  return lines;
+}
+
+function buildDiscussHireLines({ name, template, purpose, worktree, isZh }) {
+  const lines = [
+    isZh
+      ? "【Owner 在 Bot Office 想先和你沟通新建 Bot 的需求】"
+      : "[Owner wants to discuss creating a new Bot from Bot Office]",
+  ];
+  if (name) lines.push(`${isZh ? "暂定名称" : "Draft name"}: ${name}`);
+  if (template) lines.push(`${isZh ? "意向类型" : "Template hint"}: ${template}`);
+  if (purpose) lines.push(`${isZh ? "初步想法" : "Idea"}: ${purpose}`);
+  if (worktree) lines.push(`${isZh ? "可能关联工作区" : "Related worktree"}: ${worktree}`);
+  lines.push(
+    "",
+    isZh
+      ? "请先在本聊天里和 Owner 对齐这个新 Bot 的职责边界、SOUL 和权限方案，对齐后再发 `orca bot create --offer` 卡片（无需用 orchestration reply 回复 Bot Office）。"
+      : "Please align on scope, SOUL, and permissions with the owner in this chat first, then send the `orca bot create --offer` card once agreed (do not run orchestration reply back to Bot Office)."
+  );
+  return lines;
+}
+
+export function buildHireBotPayload(input = {}) {
+  const mode = input.mode === "discuss" ? "discuss" : input.mode === "team" ? "team" : "offer";
+  const fields = {
+    name: String(input.name || "").trim(),
+    purpose: String(input.purpose || "").trim(),
+    template: String(input.template || "").trim(),
+    worktree: String(input.worktree || "").trim(),
+    watches: String(input.watches || "").trim(),
+    doesText: String(input.doesText || "").trim(),
+    reports: String(input.reports || "").trim(),
+    soulMd: String(input.soulMd || "").trim().slice(0, 3500),
+    bundle: input.bundle && typeof input.bundle === "object" ? input.bundle : null,
+    teamMembers: Array.isArray(input.teamMembers) ? input.teamMembers.slice(0, 6) : [],
+    collaboration: String(input.collaboration || "").trim().slice(0, 1500),
+    isZh: input.lang === "zh",
+  };
+
+  let lines;
+  let subjectPrefix;
+  if (mode === "team" && fields.teamMembers.length) {
+    lines = buildTeamHireLines(fields);
+    subjectPrefix = "Hire Bot Squad";
+  } else if (mode === "offer") {
+    lines = buildOfferHireLines(fields);
+    subjectPrefix = "Hire Bot";
+  } else {
+    lines = buildDiscussHireLines(fields);
+    subjectPrefix = "Discuss New Bot";
+  }
+
+  const subject = `${subjectPrefix}: ${fields.name || fields.template || "New Bot"}`.slice(0, 120);
+  return { mode, subject, body: lines.join("\n") };
+}
+
 export default function activate(orca) {
   const orcaBin = locateOrcaBinary(process.env);
   let latestSnapshot = null;
@@ -245,97 +370,9 @@ export default function activate(orca) {
   orca.panels.handle("office.hireBot", async (input = {}) => {
     const hrBotName = String(input.hrBotName || "").trim();
     const hrWorktreeId = String(input.hrWorktreeId || "").trim();
-    const mode = input.mode === "discuss" ? "discuss" : "offer";
-    const name = String(input.name || "").trim();
-    const purpose = String(input.purpose || "").trim();
-    const template = String(input.template || "").trim();
-    const worktree = String(input.worktree || "").trim();
-    const watches = String(input.watches || "").trim();
-    const doesText = String(input.doesText || "").trim();
-    const reports = String(input.reports || "").trim();
-    const soulMd = String(input.soulMd || "").trim().slice(0, 3500);
-    const bundle = input.bundle && typeof input.bundle === "object" ? input.bundle : null;
-    const teamMembers = Array.isArray(input.teamMembers) ? input.teamMembers.slice(0, 6) : [];
-    const collaboration = String(input.collaboration || "").trim().slice(0, 1500);
-    const isZh = input.lang === "zh";
     if (!hrBotName) throw new Error("hrBotName is required");
 
-    const lines = [];
-    if (mode === "team" && teamMembers.length) {
-      lines.push(
-        isZh
-          ? `【Owner 在 Bot Office 人才市场招入了一个 Bot 组合小队（共 ${teamMembers.length} 位）】`
-          : `[Owner hired a Bot Squad (${teamMembers.length} Bots) from Bot Talent Market]`
-      );
-      if (name) lines.push(`${isZh ? "小队名称" : "Squad Name"}: ${name}`);
-      if (purpose) lines.push(`${isZh ? "小队目标" : "Squad Purpose"}: ${purpose}`);
-      if (collaboration) lines.push(`${isZh ? "协作分工与交接流程" : "Collaboration & Handoff"}: ${collaboration}`);
-      lines.push("");
-      teamMembers.forEach((m, idx) => {
-        lines.push(`--- ${idx + 1}. ${m.name}${m.role ? ` (${m.role})` : ""} [${m.agentHint || "claude"}] ---`);
-        if (m.purpose) lines.push(`${isZh ? "职责" : "Purpose"}: ${m.purpose}`);
-        if (m.automations?.length) lines.push(`${isZh ? "定时任务" : "Automations"}: ${m.automations.map((a) => `${a.name} (${a.rrule})`).join("; ")}`);
-        if (m.skills?.length) lines.push(`${isZh ? "技能" : "Skills"}: ${m.skills.map((s) => s.name).join(", ")}`);
-        if (m.tools?.length) lines.push(`${isZh ? "工具/MCP" : "Tools"}: ${m.tools.map((t) => t.name).join(", ")}`);
-        if (m.memory?.length) lines.push(`${isZh ? "记忆参考" : "Memory"}: ${m.memory.map((x) => x.topic).join(", ")}`);
-        if (m.soulMd) lines.push(`SOUL:\n${String(m.soulMd).slice(0, 1200)}`);
-        lines.push("");
-      });
-      lines.push(
-        isZh
-          ? "请按以上小队成员清单，依次执行 `orca bot create --offer` 为每位成员弹出 Orca 原生创建确认卡片，并在说明中标注他们之间的小队协作分工（无需用 orchestration reply 回复 Bot Office）。"
-          : "Please sequentially run `orca bot create --offer` for each selected squad member above so the owner gets native Create Bot cards, noting their cross-bot collaboration roles (do not run orchestration reply back to Bot Office)."
-      );
-    } else if (mode === "offer") {
-      lines.push(isZh ? "【Owner 在 Bot Office 发起了新 Bot 创建请求（直接出创建卡）】" : "[Owner requested a new Bot from Bot Office — Direct Create Card]");
-      if (name) lines.push(`${isZh ? "名称" : "Name"}: ${name}`);
-      if (purpose) lines.push(`${isZh ? "一句话职责" : "Purpose"}: ${purpose}`);
-      if (template) lines.push(`${isZh ? "模板" : "Template"}: ${template}`);
-      if (worktree) lines.push(`${isZh ? "绑定工作区" : "Worktree"}: ${worktree}`);
-      if (watches) lines.push(`${isZh ? "关注/监听" : "Watches"}: ${watches}`);
-      if (doesText) lines.push(`${isZh ? "负责执行" : "Does"}: ${doesText}`);
-      if (reports) lines.push(`${isZh ? "汇报方式" : "Reports"}: ${reports}`);
-      if (bundle?.automations?.length) {
-        lines.push(`${isZh ? "附带定时任务" : "Included Automations"}: ${bundle.automations.map((a) => `${a.name} (${a.rrule})`).join("; ")}`);
-      }
-      if (bundle?.skills?.length) {
-        lines.push(`${isZh ? "附带技能" : "Included Skills"}: ${bundle.skills.map((s) => s.name).join(", ")}`);
-      }
-      if (bundle?.tools?.length) {
-        lines.push(`${isZh ? "附带工具/MCP" : "Included Tools"}: ${bundle.tools.map((t) => t.name).join(", ")}`);
-      }
-      if (bundle?.memory?.length) {
-        lines.push(`${isZh ? "附带脱敏记忆参考" : "Included Memory Playbooks"}: ${bundle.memory.map((m) => m.topic).join(", ")}`);
-      }
-      if (bundle?.settings?.setupNote) {
-        lines.push(`${isZh ? "配置说明" : "Setup Note"}: ${bundle.settings.setupNote}`);
-      }
-      if (soulMd) {
-        lines.push("");
-        lines.push(isZh ? "参考 SOUL.md（已脱敏）：" : "Reference SOUL.md (sanitized):");
-        lines.push(soulMd);
-      }
-      lines.push("");
-      lines.push(
-        isZh
-          ? "请直接按以上信息执行 `orca bot create --offer` 弹出 Orca 原生建 Bot 确认卡片（补全必要参数即可，无需用 orchestration reply 回复 Bot Office）。"
-          : "Please directly run `orca bot create --offer` with the details above to show the native Create Bot confirmation card (do not run orchestration reply back to Bot Office)."
-      );
-    } else {
-      lines.push(isZh ? "【Owner 在 Bot Office 想先和你沟通新建 Bot 的需求】" : "[Owner wants to discuss creating a new Bot from Bot Office]");
-      if (name) lines.push(`${isZh ? "暂定名称" : "Draft name"}: ${name}`);
-      if (template) lines.push(`${isZh ? "意向类型" : "Template hint"}: ${template}`);
-      if (purpose) lines.push(`${isZh ? "初步想法" : "Idea"}: ${purpose}`);
-      if (worktree) lines.push(`${isZh ? "可能关联工作区" : "Related worktree"}: ${worktree}`);
-      lines.push("");
-      lines.push(
-        isZh
-          ? "请先在本聊天里和 Owner 对齐这个新 Bot 的职责边界、SOUL 和权限方案，对齐后再发 `orca bot create --offer` 卡片（无需用 orchestration reply 回复 Bot Office）。"
-          : "Please align on scope, SOUL, and permissions with the owner in this chat first, then send the `orca bot create --offer` card once agreed (do not run orchestration reply back to Bot Office)."
-      );
-    }
-
-    const subject = `${mode === "offer" ? "Hire Bot" : "Discuss New Bot"}: ${name || template || "New Bot"}`.slice(0, 120);
+    const { mode, subject, body } = buildHireBotPayload(input);
     await runOrcaJson(
       orcaBin,
       [
@@ -344,7 +381,7 @@ export default function activate(orca) {
         "--to", `bot:${hrBotName}`,
         "--type", "status",
         "--subject", subject,
-        "--body", lines.join("\n"),
+        "--body", body,
       ],
       12000
     );
