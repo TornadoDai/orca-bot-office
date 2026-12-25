@@ -1,7 +1,21 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { runOrcaJson } from "./orca-data.mjs";
+import {
+  aggregateLocalDailyUsage,
+  clearTokenUsageCache,
+  collectLocalTokenUsage,
+  queryDailyUsageRange,
+  resolveOrcaUserDataDir,
+} from "./orca-token-usage.mjs";
+
+export {
+  aggregateLocalDailyUsage,
+  clearTokenUsageCache,
+  collectLocalTokenUsage,
+  queryDailyUsageRange,
+  resolveOrcaUserDataDir,
+};
 
 const MAX_SERIES_POINTS = 500;
 const DEFAULT_MAX_USAGE_BYTES = 64 * 1024 * 1024;
@@ -52,26 +66,8 @@ export function normalizeProviderId(raw) {
   return PROVIDER_ALIAS_MAP.get(k) || k;
 }
 
-export function resolveOrcaUserDataDir({
-  platform = process.platform,
-  env = process.env,
-  homedir = os.homedir(),
-  userDataDir = null,
-} = {}) {
-  if (typeof userDataDir === "string" && userDataDir.trim()) return userDataDir.trim();
-  const p = platform === "win32" ? path.win32 : path.posix;
-  if (platform === "darwin") return p.join(homedir, "Library", "Application Support", "orca");
-  if (platform === "win32") return p.join(env?.APPDATA || p.join(homedir, "AppData", "Roaming"), "orca");
-  return p.join(env?.XDG_CONFIG_HOME || p.join(homedir, ".config"), "orca");
-}
-
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const round1 = (v) => Math.round(v * 10) / 10;
-
-function dayKeyLocal(ts) {
-  const d = new Date(Number(ts));
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 export function computeWindowPace(win, nowMs = Date.now()) {
   const windowMinutes = Number(win?.windowMinutes || 0);
@@ -482,199 +478,4 @@ export async function collectOrcaQuotas(
     log?.(`collectOrcaQuotas failed: ${err?.message || err}`);
     return { ...empty, error: String(err?.message || err) };
   }
-}
-
-/* ── Local Daily Token & Model / Cache Aggregation (Read-Only dailyAggregates) ── */
-
-const LOCAL_USAGE_FILES = [
-  { engine: "claude", filename: "orca-claude-usage.json" },
-  { engine: "codex", filename: "orca-codex-usage.json" },
-  { engine: "muse", filename: "orca-muse-usage.json" },
-];
-
-function buildLastNDays(nowMs, count) {
-  const days = [];
-  const base = new Date(nowMs);
-  base.setHours(0, 0, 0, 0);
-  for (let i = count - 1; i >= 0; i--) {
-    const d = new Date(base.getTime() - i * 86400000);
-    days.push({
-      key: dayKeyLocal(d.getTime()),
-      label: `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
-      totalTokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      totalInputForCache: 0,
-      byEngine: {},
-    });
-  }
-  return days;
-}
-
-function normalizeModelName(rawModel) {
-  const s = String(rawModel || "").trim();
-  return s ? s.replace(/^(?:claude|openai|codex|anthropic|muse)\//i, "") : "unknown";
-}
-
-function parseDailyAggregateRow(row) {
-  if (!row || typeof row !== "object") return null;
-  const day = String(row.day || "").trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
-  const rawInput = Math.max(0, Number(row.inputTokens || 0));
-  const rawOutput = Math.max(0, Number(row.outputTokens || 0));
-
-  let inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, totalInputForCache = 0, totalTokens = 0;
-  if (row.cachedInputTokens != null) {
-    cacheReadTokens = Math.max(0, Number(row.cachedInputTokens || 0));
-    totalInputForCache = Math.max(rawInput, cacheReadTokens);
-    inputTokens = Math.max(0, totalInputForCache - cacheReadTokens);
-    const rawTot = Number(row.totalTokens);
-    totalTokens = Number.isFinite(rawTot) && rawTot > 0 ? rawTot : totalInputForCache + rawOutput;
-  } else {
-    cacheReadTokens = Math.max(0, Number(row.cacheReadTokens || 0));
-    cacheWriteTokens = Math.max(0, Number(row.cacheWriteTokens || 0));
-    inputTokens = rawInput;
-    totalInputForCache = inputTokens + cacheReadTokens + cacheWriteTokens;
-    const rawTot = Number(row.totalTokens);
-    totalTokens = Number.isFinite(rawTot) && rawTot > 0 ? rawTot : totalInputForCache + rawOutput;
-  }
-  return { day, model: normalizeModelName(row.model), totalTokens, inputTokens, outputTokens: rawOutput, cacheReadTokens, cacheWriteTokens, totalInputForCache };
-}
-
-function summarizeDays(days) {
-  let totalTokens = 0, inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, totalInputForCache = 0, activeDays = 0;
-  for (const d of days) {
-    totalTokens += d.totalTokens;
-    inputTokens += d.inputTokens;
-    outputTokens += d.outputTokens;
-    cacheReadTokens += d.cacheReadTokens;
-    cacheWriteTokens += d.cacheWriteTokens;
-    totalInputForCache += d.totalInputForCache;
-    if (d.totalTokens > 0) activeDays += 1;
-  }
-  return {
-    totalTokens,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheWriteTokens,
-    totalInputForCache,
-    cacheHitRate: totalInputForCache > 0 ? round1((cacheReadTokens / totalInputForCache) * 100) : null,
-    activeDays,
-    avgDailyTokens: activeDays > 0 ? Math.round(totalTokens / activeDays) : 0,
-  };
-}
-
-function finalizeModels(modelMap, totalDenom) {
-  const denom = Math.max(1, totalDenom);
-  return [...modelMap.values()]
-    .sort((a, b) => b.totalTokens - a.totalTokens)
-    .slice(0, 8)
-    .map((m) => ({
-      model: m.model,
-      engine: m.engine,
-      totalTokens: m.totalTokens,
-      inputTokens: m.inputTokens,
-      outputTokens: m.outputTokens,
-      cacheReadTokens: m.cacheReadTokens,
-      cacheHitRate: m.totalInputForCache > 0 ? round1((m.cacheReadTokens / m.totalInputForCache) * 100) : null,
-      sharePct: round1((m.totalTokens / denom) * 100),
-    }));
-}
-
-export function aggregateLocalDailyUsage(engineRowsMap, { nowMs = Date.now() } = {}) {
-  const daily14d = buildLastNDays(nowMs, 14);
-  const dayMap = new Map(daily14d.map((d) => [d.key, d]));
-  const last7Keys = new Set(daily14d.slice(-7).map((d) => d.key));
-  const modelMap14 = new Map();
-  const modelMap7 = new Map();
-  const engineMap = new Map();
-  const sources = [];
-  let matchedRows = 0;
-
-  const addModel = (map, engine, r) => {
-    const key = `${engine}|${r.model}`;
-    const row = map.get(key) || { model: r.model, engine, totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalInputForCache: 0 };
-    row.totalTokens += r.totalTokens;
-    row.inputTokens += r.inputTokens;
-    row.outputTokens += r.outputTokens;
-    row.cacheReadTokens += r.cacheReadTokens;
-    row.totalInputForCache += r.totalInputForCache;
-    map.set(key, row);
-  };
-
-  for (const [engine, rows] of Object.entries(engineRowsMap || {})) {
-    if (!Array.isArray(rows)) continue;
-    if (rows.length > 0) sources.push(engine);
-    for (const rawRow of rows) {
-      const r = parseDailyAggregateRow(rawRow);
-      if (!r || r.totalTokens <= 0) continue;
-      const daySlot = dayMap.get(r.day);
-      if (!daySlot) continue;
-      matchedRows += 1;
-
-      daySlot.totalTokens += r.totalTokens;
-      daySlot.inputTokens += r.inputTokens;
-      daySlot.outputTokens += r.outputTokens;
-      daySlot.cacheReadTokens += r.cacheReadTokens;
-      daySlot.cacheWriteTokens += r.cacheWriteTokens;
-      daySlot.totalInputForCache += r.totalInputForCache;
-      daySlot.byEngine[engine] = (daySlot.byEngine[engine] || 0) + r.totalTokens;
-
-      addModel(modelMap14, engine, r);
-      if (last7Keys.has(r.day)) addModel(modelMap7, engine, r);
-
-      const eRow = engineMap.get(engine) || { agent: engine, totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalInputForCache: 0 };
-      eRow.totalTokens += r.totalTokens;
-      eRow.inputTokens += r.inputTokens;
-      eRow.outputTokens += r.outputTokens;
-      eRow.cacheReadTokens += r.cacheReadTokens;
-      eRow.cacheWriteTokens += r.cacheWriteTokens;
-      eRow.totalInputForCache += r.totalInputForCache;
-      engineMap.set(engine, eRow);
-    }
-  }
-
-  const daily7d = daily14d.slice(-7);
-  const totals14d = summarizeDays(daily14d);
-  const totals7d = summarizeDays(daily7d);
-  const byEngine = [...engineMap.values()]
-    .sort((a, b) => b.totalTokens - a.totalTokens)
-    .map((e) => ({ ...e, cacheHitRate: e.totalInputForCache > 0 ? round1((e.cacheReadTokens / e.totalInputForCache) * 100) : null }));
-
-  return {
-    hasLocalData: matchedRows > 0,
-    excludesAntigravity: true,
-    sources,
-    daily14d,
-    daily7d,
-    totals14d,
-    totals7d,
-    byModel: finalizeModels(modelMap14, totals14d.totalTokens),
-    byModel7d: finalizeModels(modelMap7, totals7d.totalTokens),
-    byEngine,
-  };
-}
-
-export function collectLocalTokenUsage({ nowMs = Date.now(), userDataDir = null, maxBytes = DEFAULT_MAX_USAGE_BYTES, log = null } = {}) {
-  const dir = resolveOrcaUserDataDir({ userDataDir });
-  const engineRowsMap = {};
-  for (const spec of LOCAL_USAGE_FILES) {
-    const filePath = path.join(dir, spec.filename);
-    try {
-      if (!fs.existsSync(filePath)) continue;
-      const st = fs.statSync(filePath);
-      if (!st.isFile() || st.size > maxBytes) {
-        if (st.size > maxBytes) log?.(`skipping ${spec.filename}: exceeds ${maxBytes} bytes`);
-        continue;
-      }
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      if (Array.isArray(parsed?.dailyAggregates)) engineRowsMap[spec.engine] = parsed.dailyAggregates;
-    } catch (err) {
-      log?.(`collectLocalTokenUsage(${spec.filename}) skipped: ${err?.message || err}`);
-    }
-  }
-  return aggregateLocalDailyUsage(engineRowsMap, { nowMs });
 }

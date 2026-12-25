@@ -27,8 +27,24 @@
     return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
-  function filterPointsByRange(points, range) {
-    if (!Array.isArray(points) || !points.length || range === "all") return points || [];
+  function fmtAxisTick(tsSec, spanSec) {
+    return spanSec <= 3 * 86400 ? fmtTsShort(tsSec) : fmtDateTick(tsSec);
+  }
+
+  function filterPointsByRange(points, range, customRange = null) {
+    if (!Array.isArray(points) || !points.length) return [];
+    if (range === "all") return points;
+    if (range === "custom" && customRange?.startDay && customRange?.endDay) {
+      let s = customRange.startDay, e = customRange.endDay;
+      if (s > e) [s, e] = [e, s];
+      const startMs = Date.parse(`${s}T00:00:00`);
+      const endMs = Date.parse(`${e}T23:59:59.999`);
+      if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+        const startSec = Math.floor(startMs / 1000);
+        const endSec = Math.floor(endMs / 1000);
+        return points.filter((pt) => pt[0] >= startSec && pt[0] <= endSec);
+      }
+    }
     const days = range === "3d" ? 3 : 7;
     const lastTs = points[points.length - 1][0];
     const cutoff = Math.max(Math.floor(Date.now() / 1000), lastTs) - days * 86400;
@@ -44,18 +60,19 @@
     return [...out].filter((i) => i >= 0 && i < len).sort((a, b) => a - b);
   }
 
-  function renderLongHistorySvg(seriesList, mode, range, fmtWindowLabel, tr) {
+  function renderLongHistorySvg(seriesList, mode, range, fmtWindowLabel, tr, customRange = null) {
     const prepared = seriesList
-      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[idx % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range) }))
+      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[idx % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range, customRange) }))
       .filter((s) => s.pts.length > 0);
     if (!prepared.length) return "";
 
     const allTs = prepared.flatMap((s) => s.pts.map((p) => p[0]));
     const minTs = Math.min(...allTs);
     const maxTs = Math.max(minTs + 3600, ...allTs);
+    const spanSec = maxTs - minTs;
     const W = 760, H = 166, padL = 38, padR = 16, padT = 18, padB = 24;
     const plotW = W - padL - padR, plotH = H - padT - padB;
-    const xOf = (ts) => padL + ((ts - minTs) / (maxTs - minTs)) * plotW;
+    const xOf = (ts) => padL + ((ts - minTs) / spanSec) * plotW;
     const valOf = (used) => (mode === "left" ? 100 - used : used);
     const yOf = (used) => padT + plotH * (1 - valOf(used) / 100);
 
@@ -65,10 +82,11 @@
         <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="9.5" font-family="ui-monospace,monospace">${v}%</text>`;
     });
 
-    const xTicks = Array.from({ length: 5 }, (_, i) => {
-      const ts = minTs + ((maxTs - minTs) * i) / 4;
-      const anchor = i === 0 ? "start" : i === 4 ? "end" : "middle";
-      return `<text x="${xOf(ts).toFixed(1)}" y="${H - 6}" text-anchor="${anchor}" fill="var(--muted)" font-size="9.5" font-family="ui-monospace,monospace">${esc(fmtDateTick(ts))}</text>`;
+    const tickN = spanSec <= 3 * 86400 ? 4 : 5;
+    const xTicks = Array.from({ length: tickN }, (_, i) => {
+      const ts = minTs + (spanSec * i) / (tickN - 1);
+      const anchor = i === 0 ? "start" : i === tickN - 1 ? "end" : "middle";
+      return `<text x="${xOf(ts).toFixed(1)}" y="${H - 6}" text-anchor="${anchor}" fill="var(--muted)" font-size="9.5" font-family="ui-monospace,monospace">${esc(fmtAxisTick(ts, spanSec))}</text>`;
     });
 
     const resetMarkers = [], seenResetX = [], paths = [], anomalies = [], dots = [];
@@ -181,18 +199,19 @@
       </div>`;
   }
 
-  function renderShortPulseSvg(seriesList, mode, range, fmtWindowLabel, tr) {
+  function renderShortPulseSvg(seriesList, mode, range, fmtWindowLabel, tr, customRange = null) {
     const prepared = seriesList
-      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[(idx + 2) % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range) }))
+      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[(idx + 2) % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range, customRange) }))
       .filter((s) => s.pts.length > 0);
     if (!prepared.length) return "";
 
     const allTs = prepared.flatMap((s) => s.pts.map((p) => p[0]));
     const minTs = Math.min(...allTs);
     const maxTs = Math.max(minTs + 3600, ...allTs);
+    const spanSec = maxTs - minTs;
     const W = 760, H = 122, padL = 38, padR = 16, padT = 12, padB = 22;
     const plotW = W - padL - padR, plotH = H - padT - padB;
-    const xOf = (ts) => padL + ((ts - minTs) / (maxTs - minTs)) * plotW;
+    const xOf = (ts) => padL + ((ts - minTs) / spanSec) * plotW;
     const valOf = (used) => (mode === "left" ? 100 - used : used);
     const yOf = (used) => padT + plotH * (1 - valOf(used) / 100);
     const baseY = mode === "left" ? padT : padT + plotH;
@@ -203,10 +222,11 @@
         <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="9.5" font-family="ui-monospace,monospace">${v}%</text>`;
     });
 
-    const xTicks = Array.from({ length: 5 }, (_, i) => {
-      const ts = minTs + ((maxTs - minTs) * i) / 4;
-      const anchor = i === 0 ? "start" : i === 4 ? "end" : "middle";
-      return `<text x="${xOf(ts).toFixed(1)}" y="${H - 5}" text-anchor="${anchor}" fill="var(--muted)" font-size="9.5" font-family="ui-monospace,monospace">${esc(fmtDateTick(ts))}</text>`;
+    const tickN = spanSec <= 3 * 86400 ? 4 : 5;
+    const xTicks = Array.from({ length: tickN }, (_, i) => {
+      const ts = minTs + (spanSec * i) / (tickN - 1);
+      const anchor = i === 0 ? "start" : i === tickN - 1 ? "end" : "middle";
+      return `<text x="${xOf(ts).toFixed(1)}" y="${H - 5}" text-anchor="${anchor}" fill="var(--muted)" font-size="9.5" font-family="ui-monospace,monospace">${esc(fmtAxisTick(ts, spanSec))}</text>`;
     });
 
     const shapes = [], hits = [];
@@ -268,7 +288,7 @@
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const maxVal = Math.max(1000, ...days.map((d) => d.totalTokens || 0));
     const step = plotW / days.length;
-    const bw = Math.min(34, Math.max(12, step * 0.56));
+    const bw = Math.min(34, Math.max(3, step * (days.length > 35 ? 0.72 : 0.56)));
 
     const grid = [0, 0.5, 1].map((frac) => {
       const y = padT + plotH * (1 - frac);
@@ -276,9 +296,20 @@
         <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="9.5" font-family="ui-monospace,monospace">${frac === 0 ? "0" : esc(fmtTokens(maxVal * frac))}</text>`;
     });
 
-    const topPeakKeys = new Set(
-      [...days].filter((d) => d.totalTokens > 0).sort((a, b) => b.totalTokens - a.totalTokens).slice(0, 4).map((d) => d.key)
-    );
+    // Pick spaced peaks so value labels never overlap even on 30d/90d custom ranges
+    const peakLimit = days.length <= 8 ? days.length : days.length <= 16 ? 4 : 3;
+    const topPeakKeys = new Set();
+    const placedPeakX = [];
+    for (const d of [...days].map((item, idx) => ({ item, idx })).filter((x) => x.item.totalTokens > 0).sort((a, b) => b.item.totalTokens - a.item.totalTokens)) {
+      if (topPeakKeys.size >= peakLimit) break;
+      const cx = padL + step * d.idx + step / 2;
+      if (days.length > 8 && placedPeakX.some((ox) => Math.abs(ox - cx) < 46)) continue;
+      topPeakKeys.add(d.item.key);
+      placedPeakX.push(cx);
+    }
+
+    const tickStride = days.length <= 8 ? 1 : days.length <= 16 ? 2 : Math.ceil(days.length / 7);
+    let lastTickX = -999;
 
     const bars = days.map((d, i) => {
       const cx = padL + step * i + step / 2, x = cx - bw / 2, tot = d.totalTokens || 0;
@@ -291,16 +322,18 @@
           if (ev <= 0) continue;
           const h = Math.max(1.5, (ev / maxVal) * plotH);
           curY -= h;
-          segs.push(`<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1.8" fill="${provMeta(eng).color}" opacity="0.9"/>`);
+          segs.push(`<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="${bw >= 8 ? 1.8 : 1}" fill="${provMeta(eng).color}" opacity="0.9"/>`);
         }
       } else if (tot > 0) {
         const h = Math.max(2, (tot / maxVal) * plotH);
         curY -= h;
-        segs.push(`<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2.5" fill="#f59e0b" opacity="0.88"/>`);
+        segs.push(`<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="${bw >= 8 ? 2.5 : 1}" fill="#f59e0b" opacity="0.88"/>`);
       }
 
-      const showVal = tot > 0 && (days.length <= 7 || topPeakKeys.has(d.key));
-      const showTick = days.length <= 7 || i % 2 === 0 || i === days.length - 1;
+      const showVal = tot > 0 && topPeakKeys.has(d.key);
+      const wantTick = i % tickStride === 0 || i === days.length - 1;
+      const showTick = wantTick && (cx - lastTickX >= 44 || (i === days.length - 1 && cx - lastTickX >= 36));
+      if (showTick) lastTickX = cx;
       const engDetail = d.byEngine
         ? Object.entries(d.byEngine).filter(([, v]) => v > 0).map(([k, v]) => `${provMeta(k).label} ${fmtTokens(v)}`).join(" · ")
         : "";

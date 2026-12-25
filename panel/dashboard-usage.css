@@ -573,3 +573,56 @@ html.light {
   color: var(--fg-strong);
   font-weight: 700;
 }
+
+/* Compact Custom Date Range Bar (Dual-Theme Native Inputs) */
+.uq-date-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--card-sub);
+  border: 1px solid var(--border);
+}
+.uq-date-inp {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--fg-strong);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 10px;
+  outline: none;
+  color-scheme: dark;
+  min-width: 0;
+}
+html.light .uq-date-inp {
+  color-scheme: light;
+}
+.uq-date-inp:focus {
+  border-color: var(--cyan);
+}
+.uq-date-sep {
+  font-size: 10px;
+  color: var(--muted);
+}
+.uq-date-reset {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.uq-date-reset:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+.uq-date-hint {
+  font-size: 9.5px;
+  color: var(--muted);
+}

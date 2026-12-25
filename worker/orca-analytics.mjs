@@ -1,5 +1,6 @@
 import { runOrcaJson } from "./orca-data.mjs";
-import { collectLocalTokenUsage, collectOrcaQuotas } from "./orca-quotas.mjs";
+import { collectOrcaQuotas } from "./orca-quotas.mjs";
+import { collectLocalTokenUsage } from "./orca-token-usage.mjs";
 
 const ANALYTICS_TTL_MS = 60 * 1000;
 let cachedAnalytics = null;
@@ -624,7 +625,7 @@ export async function collectOfficeAnalytics(
     engineMix,
     tokenUsage: {
       available: sessionUsage.available,
-      excludesAntigravity: true,
+      excludesAntigravity: localTokenUsage.excludesAntigravity,
       totalTokens: sessionUsage.totalTokens,
       totalMessages: sessionUsage.totalMessages,
       sessionCount: sessionUsage.sessionCount,

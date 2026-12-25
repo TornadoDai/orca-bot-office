@@ -11,6 +11,7 @@
     claude: { color: "#f59e0b", sym: "✦", label: "Claude" },
     antigravity: { color: "#38bdf8", sym: "◈", label: "Antigravity" },
     codex: { color: "#a78bfa", sym: "⬡", label: "Codex" },
+    pi: { color: "#34d399", sym: "π", label: "Pi" },
     gemini: { color: "#60a5fa", sym: "✧", label: "Gemini" },
     cursor: { color: "#2dd4bf", sym: "⌘", label: "Cursor" },
     copilot: { color: "#818cf8", sym: "◎", label: "Copilot" },
@@ -28,10 +29,26 @@
   const uiState = {
     quotaMode: "left",
     historyRange: "all",
+    historyStart: "",
+    historyEnd: "",
+    historySwapped: false,
     expandedAccountId: null,
     tokenRange: "14d",
+    tokenStart: "",
+    tokenEnd: "",
+    tokenSwapped: false,
     rankingTab: "teams",
   };
+
+  function dayKeyLocal(ts) {
+    const d = new Date(Number(ts));
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function shiftDay(dayStr, deltaDays) {
+    const ms = Date.parse(`${dayStr}T00:00:00`);
+    return Number.isFinite(ms) ? dayKeyLocal(ms + deltaDays * 86400000) : dayStr;
+  }
 
   const getState = () => ({ ...uiState });
   const setState = (patch) => Object.assign(uiState, patch || {});
@@ -103,6 +120,18 @@
 
   /* ── 1) Account Quotas Card + Inline History Section ── */
 
+  function getHistoryBounds(series) {
+    const allTs = series.flatMap((s) => (s.points || []).map((p) => p[0]));
+    if (!allTs.length) {
+      const today = dayKeyLocal(Date.now());
+      return { minDay: shiftDay(today, -6), maxDay: today };
+    }
+    return {
+      minDay: dayKeyLocal(Math.min(...allTs) * 1000),
+      maxDay: dayKeyLocal(Math.max(...allTs) * 1000),
+    };
+  }
+
   function renderHistoryDrawer(acct, tr) {
     const charts = window.OfficeDashboardUsageCharts;
     const meta = provMeta(acct.provider);
@@ -110,10 +139,34 @@
     const longSeries = series.filter((s) => Number(s.windowMinutes || 10080) >= 1440);
     const shortSeries = series.filter((s) => Number(s.windowMinutes || 300) < 1440);
 
-    const body = series.length && charts
-      ? `${charts.renderLongHistorySvg(longSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr)}
-         ${charts.renderShortPulseSvg(shortSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr)}`
-      : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.uqNoHistory)}</div>`;
+    const bounds = getHistoryBounds(series);
+    let customRange = null;
+    let dateBarHtml = "";
+    if (uiState.historyRange === "custom") {
+      if (!uiState.historyStart || !uiState.historyEnd) {
+        const defStart = shiftDay(bounds.maxDay, -6);
+        uiState.historyStart = defStart < bounds.minDay ? bounds.minDay : defStart;
+        uiState.historyEnd = bounds.maxDay;
+      }
+      customRange = { startDay: uiState.historyStart, endDay: uiState.historyEnd };
+      dateBarHtml = `
+        <div class="uq-date-bar">
+          <input type="date" class="uq-date-inp" data-uq-hist-start value="${esc(uiState.historyStart)}" min="${esc(bounds.minDay)}" max="${esc(bounds.maxDay)}"/>
+          <span class="uq-date-sep">~</span>
+          <input type="date" class="uq-date-inp" data-uq-hist-end value="${esc(uiState.historyEnd)}" min="${esc(bounds.minDay)}" max="${esc(bounds.maxDay)}"/>
+          <button type="button" class="uq-date-reset" data-uq-hist-reset="${esc(bounds.minDay)}|${esc(bounds.maxDay)}">${esc(tr.uqDateReset)}</button>
+          ${uiState.historySwapped ? `<span class="uq-date-hint">${esc(tr.uqDateSwapped)}</span>` : ""}
+        </div>`;
+    }
+
+    let body = `<div class="db-empty" style="border:none;padding:10px">${esc(tr.uqNoHistory)}</div>`;
+    if (series.length && charts) {
+      const longHtml = charts.renderLongHistorySvg(longSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr, customRange);
+      const shortHtml = charts.renderShortPulseSvg(shortSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr, customRange);
+      body = longHtml || shortHtml
+        ? `${longHtml}${shortHtml}`
+        : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.uqNoRangeHistory)}</div>`;
+    }
 
     return `
       <div class="uq-hist-panel">
@@ -128,10 +181,12 @@
               <button type="button" class="uq-seg-btn ${uiState.historyRange === "all" ? "active" : ""}" data-uq-range="all">${esc(tr.uqRangeAll)}</button>
               <button type="button" class="uq-seg-btn ${uiState.historyRange === "7d" ? "active" : ""}" data-uq-range="7d">${esc(tr.uqRange7d)}</button>
               <button type="button" class="uq-seg-btn ${uiState.historyRange === "3d" ? "active" : ""}" data-uq-range="3d">${esc(tr.uqRange3d)}</button>
+              <button type="button" class="uq-seg-btn ${uiState.historyRange === "custom" ? "active" : ""}" data-uq-range="custom">${esc(tr.uqRangeCustom)}</button>
             </div>
             <button type="button" class="uq-close-btn" data-uq-close-hist="1" aria-label="Close">×</button>
           </div>
         </div>
+        ${dateBarHtml}
         ${body}
         <div class="uq-tooltip" id="uqTooltip" style="display:none"></div>
       </div>`;
@@ -267,48 +322,128 @@
       </div>`;
   }
 
-  /* ── 2) Token Usage Overview Card ── */
+  /* ── 2) Token Usage Overview Card (7d / 14d / 30d / Custom + Multi-Engine) ── */
+
+  function sliceLocalTokenData(localTok, { startDay, endDay, eng }) {
+    let s = startDay, e = endDay;
+    if (s > e) [s, e] = [e, s];
+    const byDay = new Map((localTok.dailyAll || []).map((d) => [d.day, d]));
+    const startMs = Date.parse(`${s}T00:00:00`);
+    const endMs = Date.parse(`${e}T00:00:00`);
+    const span = Number.isFinite(startMs) && Number.isFinite(endMs)
+      ? Math.min(180, Math.max(0, Math.round((endMs - startMs) / 86400000)) + 1)
+      : 0;
+
+    const days = [];
+    const modelMap = new Map();
+    const engTotals = new Map();
+    let totalTokens = 0, cacheRead = 0, cacheDenom = 0, activeDays = 0;
+
+    for (let i = 0; i < span; i++) {
+      const key = dayKeyLocal(startMs + i * 86400000);
+      const src = byDay.get(key);
+      const slot = { key, label: key.slice(5), totalTokens: 0, byEngine: {} };
+      if (src) {
+        for (const rawM of src.byModel || []) {
+          const m = Array.isArray(rawM)
+            ? { engine: rawM[0], model: rawM[1], totalTokens: rawM[2], cacheReadTokens: rawM[3], totalInputForCache: rawM[4] }
+            : rawM;
+          if (eng !== "all" && String(m.engine || "").toLowerCase() !== eng) continue;
+          slot.totalTokens += m.totalTokens;
+          slot.byEngine[m.engine] = (slot.byEngine[m.engine] || 0) + m.totalTokens;
+          totalTokens += m.totalTokens;
+          cacheRead += m.cacheReadTokens || 0;
+          cacheDenom += m.totalInputForCache || 0;
+          engTotals.set(m.engine, (engTotals.get(m.engine) || 0) + m.totalTokens);
+
+          const mk = `${m.engine}|${m.model}`;
+          const prev = modelMap.get(mk) || { engine: m.engine, model: m.model, totalTokens: 0, cacheReadTokens: 0, totalInputForCache: 0 };
+          prev.totalTokens += m.totalTokens;
+          prev.cacheReadTokens += m.cacheReadTokens || 0;
+          prev.totalInputForCache += m.totalInputForCache || 0;
+          modelMap.set(mk, prev);
+        }
+      }
+      if (slot.totalTokens > 0) activeDays += 1;
+      days.push(slot);
+    }
+
+    const denom = Math.max(1, totalTokens);
+    const models = [...modelMap.values()]
+      .sort((a, b) => b.totalTokens - a.totalTokens)
+      .map((m) => ({
+        ...m,
+        sharePct: Math.round((m.totalTokens / denom) * 1000) / 10,
+        cacheHitRate: m.totalInputForCache > 0 ? Math.round((m.cacheReadTokens / m.totalInputForCache) * 1000) / 10 : null,
+      }));
+    const engines = [...engTotals.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    return {
+      days,
+      totalTokens,
+      cacheHitRate: cacheDenom > 0 ? Math.round((cacheRead / cacheDenom) * 1000) / 10 : null,
+      activeDays,
+      avgDaily: activeDays > 0 ? Math.round(totalTokens / activeDays) : 0,
+      models,
+      engines,
+    };
+  }
 
   function renderTokenOverviewCard(tok, localTok, filters, fmtTokens, tr) {
     const charts = window.OfficeDashboardUsageCharts;
     const eng = String(filters?.engineFilter || "all").toLowerCase();
     const useLocal = Boolean(localTok?.hasLocalData);
-    const range = uiState.tokenRange === "7d" ? "7d" : "14d";
+    const range = ["7d", "14d", "30d", "custom"].includes(uiState.tokenRange) ? uiState.tokenRange : "14d";
 
-    let days = [], totalTokens = 0, cacheHitRate = null, avgDaily = 0, activeDays = 0, models = [], engines = [], scopeNote = "";
+    let days = [], totalTokens = 0, cacheHitRate = null, avgDaily = 0, activeDays = 0, models = [], engines = [];
+    let scopeLabel = "", dateBarHtml = "";
 
     if (useLocal) {
-      const rawDays = range === "7d" ? (localTok.daily7d || []) : (localTok.daily14d || []);
-      const rawModels = range === "7d" ? (localTok.byModel7d || []) : (localTok.byModel || []);
-      if (eng !== "all") {
-        days = rawDays.map((d) => {
-          const ev = Number(d.byEngine?.[eng] || 0);
-          return { ...d, totalTokens: ev, byEngine: ev > 0 ? { [eng]: ev } : {} };
-        });
-        models = rawModels.filter((m) => String(m.engine || "").toLowerCase() === eng);
-        const engRow = (localTok.byEngine || []).find((e) => e.agent === eng);
-        totalTokens = days.reduce((a, d) => a + d.totalTokens, 0);
-        activeDays = days.filter((d) => d.totalTokens > 0).length;
-        avgDaily = activeDays > 0 ? Math.round(totalTokens / activeDays) : 0;
-        cacheHitRate = engRow?.cacheHitRate ?? null;
-        engines = [eng];
+      const today = dayKeyLocal(Date.now());
+      const minAvail = localTok.minDay || shiftDay(today, -179);
+      const maxAvail = localTok.maxDay || today;
+      let startDay, endDay;
+      if (range === "custom") {
+        if (!uiState.tokenStart || !uiState.tokenEnd) {
+          const defStart = shiftDay(maxAvail, -13);
+          uiState.tokenStart = defStart < minAvail ? minAvail : defStart;
+          uiState.tokenEnd = maxAvail;
+        }
+        startDay = uiState.tokenStart;
+        endDay = uiState.tokenEnd;
+        dateBarHtml = `
+          <div class="uq-date-bar">
+            <input type="date" class="uq-date-inp" data-uq-tok-start value="${esc(uiState.tokenStart)}" min="${esc(minAvail)}" max="${esc(today)}"/>
+            <span class="uq-date-sep">~</span>
+            <input type="date" class="uq-date-inp" data-uq-tok-end value="${esc(uiState.tokenEnd)}" min="${esc(minAvail)}" max="${esc(today)}"/>
+            <button type="button" class="uq-date-reset" data-uq-tok-reset="${esc(minAvail)}|${esc(maxAvail)}">${esc(tr.uqDateReset)}</button>
+            ${uiState.tokenSwapped ? `<span class="uq-date-hint">${esc(tr.uqDateSwapped)}</span>` : ""}
+          </div>`;
       } else {
-        days = rawDays;
-        models = rawModels;
-        const tot = range === "7d" ? (localTok.totals7d || {}) : (localTok.totals14d || {});
-        totalTokens = tot.totalTokens || 0;
-        cacheHitRate = tot.cacheHitRate ?? null;
-        avgDaily = tot.avgDailyTokens || 0;
-        activeDays = tot.activeDays || 0;
-        engines = (localTok.byEngine || []).map((e) => e.agent);
+        const spanN = range === "7d" ? 7 : range === "30d" ? 30 : 14;
+        endDay = today;
+        startDay = shiftDay(today, -(spanN - 1));
       }
-      scopeNote = tr.uqLocalScope((localTok.sources || []).map((s) => provMeta(s).label).join(" / "));
+
+      const sliced = Array.isArray(localTok.dailyAll)
+        ? sliceLocalTokenData(localTok, { startDay, endDay, eng })
+        : {
+            days: range === "7d" ? (localTok.daily7d || []) : (localTok.daily14d || []),
+            totalTokens: (range === "7d" ? localTok.totals7d : localTok.totals14d)?.totalTokens || 0,
+            cacheHitRate: (range === "7d" ? localTok.totals7d : localTok.totals14d)?.cacheHitRate ?? null,
+            activeDays: (range === "7d" ? localTok.totals7d : localTok.totals14d)?.activeDays || 0,
+            avgDaily: (range === "7d" ? localTok.totals7d : localTok.totals14d)?.avgDailyTokens || 0,
+            models: range === "7d" ? (localTok.byModel7d || []) : (localTok.byModel || []),
+            engines: (localTok.byEngine || []).map((e) => e.agent),
+          };
+      ({ days, totalTokens, cacheHitRate, avgDaily, activeDays, models, engines } = sliced);
+      const srcNames = (localTok.sources || []).map((s) => provMeta(s).label).join(" / ");
+      scopeLabel = tr.uqLocalScope(srcNames);
     } else if (tok?.available) {
       days = (tok.dailyTokens || []).map((d) => ({ key: d.key, label: d.label, totalTokens: d.tokens || 0, byEngine: null }));
       totalTokens = tok.totalTokens || 0;
       activeDays = days.filter((d) => d.totalTokens > 0).length;
       avgDaily = activeDays > 0 ? Math.round(totalTokens / activeDays) : 0;
-      scopeNote = tr.dbTokScope;
+      scopeLabel = tr.dbTokScope;
     } else {
       return `<div class="db-card"><div class="db-card-head"><span class="db-card-title">${esc(tr.uqSecTokenOverview)}</span></div><div class="db-empty" style="border:none;padding:12px">${esc(tr.dbTokHint)}</div></div>`;
     }
@@ -319,10 +454,13 @@
       `${esc(tr.uqDailyAvg)} <b>${esc(fmtTokens(avgDaily))}</b> <span class="db-muted">(${activeDays}${esc(tr.uqDayShort)})</span>`,
     ].filter(Boolean);
 
+    const activeSrcLabels = (engines.length ? engines : (localTok?.sources || [])).map((s) => provMeta(s).label).join(" / ");
+    const sourceFoot = tr.uqSourcesNote(activeSrcLabels);
+
     const topModels = models.slice(0, 5);
     const maxModelTok = Math.max(1, ...topModels.map((m) => m.totalTokens || 0));
     const modelHtml = topModels.length
-      ? `<div class="uq-sub-head"><span>${esc(tr.uqModelBreakdown)}</span><span class="db-muted">${esc(tr.uqExcludesAgyNote)}</span></div>
+      ? `<div class="uq-sub-head"><span>${esc(tr.uqModelBreakdown)}</span><span class="db-muted">${esc(sourceFoot)}</span></div>
          <div class="uq-model-list">${topModels.map((m) => {
            const meta = provMeta(m.engine);
            const barPct = Math.max(3, Math.round((m.totalTokens / maxModelTok) * 100));
@@ -335,7 +473,7 @@
                <div class="uq-thin-track"><div class="uq-thin-fill" style="width:${barPct}%;background:${meta.color}"></div></div>
              </div>`;
          }).join("")}</div>`
-      : `<div class="uq-scope-foot">${esc(tr.uqExcludesAgyNote)}</div>`;
+      : `<div class="uq-scope-foot">${esc(sourceFoot)}</div>`;
 
     const engLegend = engines.length > 1
       ? `<div class="db-mini-legend">${engines.map((e) => `<span><i style="background:${provMeta(e).color}"></i>${esc(provMeta(e).label)}</span>`).join("")}</div>`
@@ -346,14 +484,17 @@
         <div class="uq-toolbar">
           <div class="uq-tb-left">
             <span class="db-card-title">${esc(tr.uqSecTokenOverview)}</span>
-            <span class="uq-meta-cnt">${esc(scopeNote)}</span>
+            <span class="uq-meta-cnt">${esc(scopeLabel)}</span>
           </div>
           ${useLocal ? `
             <div class="uq-seg">
               <button type="button" class="uq-seg-btn ${range === "7d" ? "active" : ""}" data-uq-tok-range="7d">${esc(tr.uqRange7d)}</button>
               <button type="button" class="uq-seg-btn ${range === "14d" ? "active" : ""}" data-uq-tok-range="14d">${esc(tr.uqRange14d)}</button>
+              <button type="button" class="uq-seg-btn ${range === "30d" ? "active" : ""}" data-uq-tok-range="30d">${esc(tr.uqRange30d)}</button>
+              <button type="button" class="uq-seg-btn ${range === "custom" ? "active" : ""}" data-uq-tok-range="custom">${esc(tr.uqRangeCustom)}</button>
             </div>` : ""}
         </div>
+        ${dateBarHtml}
         <div class="uq-summary-line">${summaryParts.join(`<span class="uq-sep">·</span>`)}</div>
         <div class="uq-tok-chart-wrap">
           ${days.some((d) => d.totalTokens > 0) && charts ? charts.renderDailyTokenBarsSvg(days, engines, provMeta, fmtTokens) : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`}
@@ -483,11 +624,59 @@
     };
 
     bindClick("[data-uq-mode]", (el) => { uiState.quotaMode = el.getAttribute("data-uq-mode") === "used" ? "used" : "left"; });
-    bindClick("[data-uq-range]", (el) => { const r = el.getAttribute("data-uq-range"); uiState.historyRange = r === "3d" || r === "7d" ? r : "all"; });
-    bindClick("[data-uq-acct]", (el) => { const id = el.getAttribute("data-uq-acct"); uiState.expandedAccountId = uiState.expandedAccountId === id ? null : id; });
+    bindClick("[data-uq-range]", (el) => {
+      const r = el.getAttribute("data-uq-range");
+      uiState.historyRange = ["3d", "7d", "custom"].includes(r) ? r : "all";
+      uiState.historySwapped = false;
+    });
+    bindClick("[data-uq-acct]", (el) => {
+      const id = el.getAttribute("data-uq-acct");
+      uiState.expandedAccountId = uiState.expandedAccountId === id ? null : id;
+      uiState.historyStart = "";
+      uiState.historyEnd = "";
+      uiState.historySwapped = false;
+    });
     bindClick("[data-uq-close-hist]", () => { uiState.expandedAccountId = null; });
-    bindClick("[data-uq-tok-range]", (el) => { uiState.tokenRange = el.getAttribute("data-uq-tok-range") === "7d" ? "7d" : "14d"; });
+    bindClick("[data-uq-tok-range]", (el) => {
+      const r = el.getAttribute("data-uq-tok-range");
+      uiState.tokenRange = ["7d", "14d", "30d", "custom"].includes(r) ? r : "14d";
+      uiState.tokenSwapped = false;
+    });
     bindClick("[data-uq-rank-tab]", (el) => { uiState.rankingTab = el.getAttribute("data-uq-rank-tab") === "sessions" ? "sessions" : "teams"; });
+
+    bindClick("[data-uq-hist-reset]", (el) => {
+      const [minD, maxD] = String(el.getAttribute("data-uq-hist-reset") || "|").split("|");
+      const defS = maxD ? shiftDay(maxD, -6) : "";
+      uiState.historyStart = minD && defS < minD ? minD : defS;
+      uiState.historyEnd = maxD || "";
+      uiState.historySwapped = false;
+    });
+    bindClick("[data-uq-tok-reset]", (el) => {
+      const [minD, maxD] = String(el.getAttribute("data-uq-tok-reset") || "|").split("|");
+      const defS = maxD ? shiftDay(maxD, -13) : "";
+      uiState.tokenStart = minD && defS < minD ? minD : defS;
+      uiState.tokenEnd = maxD || "";
+      uiState.tokenSwapped = false;
+    });
+
+    const bindDatePair = (startSel, endSel, keyStart, keyEnd, keySwapped) => {
+      const sEl = container.querySelector(startSel);
+      const eEl = container.querySelector(endSel);
+      const onChange = () => {
+        let s = sEl?.value || uiState[keyStart];
+        let e = eEl?.value || uiState[keyEnd];
+        let swapped = false;
+        if (s && e && s > e) { [s, e] = [e, s]; swapped = true; }
+        uiState[keyStart] = s;
+        uiState[keyEnd] = e;
+        uiState[keySwapped] = swapped;
+        trigger();
+      };
+      sEl?.addEventListener("change", onChange);
+      eEl?.addEventListener("change", onChange);
+    };
+    bindDatePair("[data-uq-hist-start]", "[data-uq-hist-end]", "historyStart", "historyEnd", "historySwapped");
+    bindDatePair("[data-uq-tok-start]", "[data-uq-tok-end]", "tokenStart", "tokenEnd", "tokenSwapped");
 
     bindTooltipContainer(container.querySelector(".uq-hist-panel"), "#uqTooltip");
     bindTooltipContainer(container.querySelector(".uq-tok-chart-wrap"), "#uqTokTooltip");
