@@ -1,4 +1,6 @@
 import { runOrcaJson } from "./orca-data.mjs";
+import { collectOrcaQuotas } from "./orca-quotas.mjs";
+import { collectLocalTokenUsage } from "./orca-token-usage.mjs";
 
 const ANALYTICS_TTL_MS = 60 * 1000;
 let cachedAnalytics = null;
@@ -438,27 +440,37 @@ export async function collectOfficeAnalytics(
   orcaBin,
   orcaHost,
   snapshot,
-  { force = false, modules = null, log = null } = {}
+  { force = false, modules = null, log = null, userDataDir = null } = {}
 ) {
   const mods = {
     linkedRefs: modules?.linkedRefs !== false,
     branchChats: modules?.branchChats !== false,
     automations: modules?.automations !== false,
     tokenDetails: modules?.tokenDetails !== false,
+    accountQuotas: modules?.accountQuotas !== false,
     diagnostics: modules?.diagnostics !== false,
   };
-  const modSig = `${mods.automations ? 1 : 0}${mods.diagnostics ? 1 : 0}`;
+  const modSig = `${mods.automations ? 1 : 0}${mods.diagnostics ? 1 : 0}${mods.accountQuotas ? 1 : 0}`;
   const now = Date.now();
   if (!force && cachedAnalytics && cachedModulesSig === modSig && now - cachedAt < ANALYTICS_TTL_MS) {
     return cachedAnalytics;
   }
 
   const bots = Array.isArray(snapshot?.bots) ? snapshot.bots : [];
-  const [itemSummaries, automations, sessionUsage, diagnostics] = await Promise.all([
+  const [itemSummaries, automations, sessionUsage, diagnostics, accountQuotas, localTokenUsage] = await Promise.all([
     mapWithConcurrency(bots, 3, async (b) => [b.id, await fetchBotItemsSummary(orcaBin, b.name)]),
     fetchAutomationsDetail(orcaBin, bots, mods.automations),
     fetchSessionUsage(orcaHost, bots, now, log),
     mods.diagnostics ? fetchOrcaDiagnostics(orcaBin) : Promise.resolve({ available: false, disabled: true }),
+    mods.accountQuotas
+      ? collectOrcaQuotas(orcaBin, { nowMs: now, userDataDir, log })
+      : Promise.resolve({
+          available: false,
+          disabled: true,
+          accounts: [],
+          summary: { totalAccounts: 0, activeAccounts: 0, highUsageAccounts: 0, exhaustedAccounts: 0, providers: [] },
+        }),
+    Promise.resolve().then(() => collectLocalTokenUsage({ nowMs: now, userDataDir, log })),
   ]);
   const itemsByBot = new Map(itemSummaries);
 
@@ -613,7 +625,7 @@ export async function collectOfficeAnalytics(
     engineMix,
     tokenUsage: {
       available: sessionUsage.available,
-      excludesAntigravity: true,
+      excludesAntigravity: localTokenUsage.excludesAntigravity,
       totalTokens: sessionUsage.totalTokens,
       totalMessages: sessionUsage.totalMessages,
       sessionCount: sessionUsage.sessionCount,
@@ -624,7 +636,10 @@ export async function collectOfficeAnalytics(
       heatmap28d: sessionUsage.heatmap28d,
       hourly24: sessionUsage.hourly24,
       topSessions: sessionUsage.topSessions,
+      local: localTokenUsage,
     },
+    accountQuotas,
+    localTokenUsage,
     linkedRefsList,
     branchActivity,
     automations,

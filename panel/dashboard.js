@@ -291,11 +291,13 @@
     const trend = data.dailyTrend || [];
     const mix = data.engineMix || [];
     const tok = data.tokenUsage || {};
+    const localTok = data.localTokenUsage || tok.local || null;
     const mods = opts.modules || {};
     const activeCat = opts.category || "all";
     const switchOpen = Boolean(opts.switchOpen);
     const relTime = opts.relTime || (() => "");
     const extras = window.OfficeDashboardExtras;
+    const usage = window.OfficeDashboardUsage;
     const filterTeamIds = data.isFiltered ? new Set(teams.map((tm) => tm.id)) : null;
     const show = (cat, key) => (activeCat === "all" || activeCat === cat) && mods[key] !== false;
 
@@ -305,8 +307,17 @@
       : "";
 
     // 1) Top 4 KPI Cards
-    const tokDisplay = tok.available ? fmtTokens(tok.totalTokens) : "—";
-    const tokSub = tok.available ? tr.dbKpiMsgSub(tok.totalMessages || 0, tok.sessionCount || 0) : tr.dbTokUnavail;
+    const hasLocalKpi = Boolean(localTok?.hasLocalData && !data.isFiltered);
+    const tokDisplay = hasLocalKpi
+      ? fmtTokens(localTok.totals14d?.totalTokens || 0)
+      : tok.available
+        ? fmtTokens(tok.totalTokens)
+        : "—";
+    const tokSub = hasLocalKpi
+      ? tr.uqKpiLocalSub(localTok.totals14d?.cacheHitRate)
+      : tok.available
+        ? tr.dbKpiMsgSub(tok.totalMessages || 0, tok.sessionCount || 0)
+        : tr.dbTokUnavail;
 
     const kpiHtml = `
       <div class="db-kpi-grid">
@@ -382,54 +393,7 @@
             </div>`
           : "";
 
-    // 3) Token & Messages Visual Ranking
-    let tokenBody = "";
-    if (!tok.available) {
-      tokenBody = `<div class="db-empty">${esc(tr.dbTokHint)}</div>`;
-    } else {
-      const engChips = (tok.byEngine || []).map((e) => {
-        const meta = ENG_COLORS[e.agent] || { color: "#94a3b8", short: e.agent || "Agent", sym: "•" };
-        const valText = e.tokens > 0 ? `<b>${esc(fmtTokens(e.tokens))}</b> <span class="db-muted">(${e.messages})</span>` : `<span class="db-muted">${e.messages} ${esc(tr.dbMsgUnit)}</span>`;
-        return `<span class="db-eng-tok" style="border-color:${meta.color}55;color:${meta.color}">${esc(meta.sym)} ${esc(meta.short)} ${valText}</span>`;
-      }).join("");
-
-      const tokRows = teams
-        .filter((tm) => tm.tokens > 0 || tm.messages > 0)
-        .map((tm) => ({ id: tm.id, name: tm.name, tokens: tm.tokens, messages: tm.messages, sessions: tm.sessions }))
-        .sort((a, b) => b.tokens - a.tokens || b.messages - a.messages);
-      const maxTok = Math.max(1, ...tokRows.map((r) => r.tokens || 0));
-
-      const rowsHtml = tokRows.length
-        ? tokRows.slice(0, 7).map((r) => {
-            const pct = Math.min(100, Math.max(r.tokens > 0 ? 5 : 0, Math.round((r.tokens / maxTok) * 100)));
-            return `
-              <div class="db-meter-row clickable" data-card-bot="${esc(r.id)}">
-                <div class="db-meter-top">
-                  <span class="db-meter-name">${esc(r.name)} <span class="db-muted">(${r.sessions} ${esc(tr.dbSessUnit)})</span></span>
-                  <span class="db-meter-stat"><b>${esc(fmtTokens(r.tokens))}</b> · ${r.messages} ${esc(tr.dbMsgUnit)}</span>
-                </div>
-                <div class="db-meter-track"><div class="db-meter-fill amber" style="width:${pct}%"></div></div>
-              </div>`;
-          }).join("")
-        : `<div class="db-empty">${esc(tr.dbNoTokens)}</div>`;
-
-      const otherHtml = (tok.otherTeam?.tokens || 0) > 0 || (tok.otherTeam?.messages || 0) > 0
-        ? `<div class="db-other-note"><span>${esc(tr.dbOtherWs)} (${tok.otherTeam.sessions} ${esc(tr.dbSessUnit)})</span><span><b>${esc(fmtTokens(tok.otherTeam.tokens))}</b> · ${tok.otherTeam.messages} ${esc(tr.dbMsgUnit)}</span></div>`
-        : "";
-
-      tokenBody = `${engChips ? `<div class="db-eng-tok-bar">${engChips}</div>` : ""}<div class="db-meter-list">${rowsHtml}</div>${otherHtml}`;
-    }
-
-    const tokenCard = `
-      <div class="db-card">
-        <div class="db-card-head">
-          <span class="db-card-title">🔥 ${esc(tr.dbSecTokens)}</span>
-          <span class="db-scope-note">${esc(tr.dbTokScope)}</span>
-        </div>
-        ${tokenBody}
-      </div>`;
-
-    // 4) DETAILED LISTS AFTER CHARTS: Team Workload Breakdown + Worker Dispatch Efficiency
+    // 3) DETAILED LISTS AFTER CHARTS: Team Workload Breakdown + Worker Dispatch Efficiency
     const maxItems = Math.max(1, ...teams.map((tm) => tm.totalItems || 0));
     const teamRowsHtml = teams.length
       ? teams.map((tm) => {
@@ -496,12 +460,18 @@
         <div class="db-meter-list">${dispatchHtml}</div>
       </div>`;
 
+    const usageSections = [
+      usage && show("usage", "accountQuotas") ? usage.renderAccountQuotasCard(data.accountQuotas, filters, tr) : "",
+      usage && show("usage", "tokenOverview") ? usage.renderTokenOverviewCard(tok, localTok, filters, fmtTokens, tr) : "",
+      usage && show("usage", "usageHeatmap") ? usage.renderUsageHeatmapCard(tok, fmtTokens, tr) : "",
+      usage && show("usage", "tokenRankings") ? usage.renderTokenRankingsCard(tok, teams, fmtTokens, engPillHtml, relTime, tr, filterTeamIds) : "",
+    ];
+
     const sections = [
+      ...(activeCat === "usage" ? usageSections : []),
       show("delivery", "teamChart") ? teamMetricsChartCard : "",
       midChartsGrid,
-      extras && show("usage", "usageHeatmap") ? extras.renderUsageHeatmapCard(tok, fmtTokens, tr) : "",
-      show("usage", "tokenTeams") ? tokenCard : "",
-      extras && show("usage", "tokenDetails") ? extras.renderTokenDetailsCard(tok, fmtTokens, engPillHtml, relTime, tr, filterTeamIds) : "",
+      ...(activeCat !== "usage" ? usageSections : []),
       show("delivery", "workloadList") ? workloadListCard : "",
       show("delivery", "dispatchCard") ? dispatchCard : "",
       extras && show("runtime", "branchChats") ? extras.renderBranchActivityCard(data.branchActivity, engPillHtml, relTime, tr, filterTeamIds) : "",

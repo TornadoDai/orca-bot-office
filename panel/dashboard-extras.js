@@ -45,9 +45,10 @@
       cat: "usage",
       titleKey: "catUsage",
       items: [
+        { key: "accountQuotas", setting: "dashShowAccountQuotas", labelKey: "modAccountQuotas" },
+        { key: "tokenOverview", setting: "dashShowTokenDetails", labelKey: "modTokenOverview" },
         { key: "usageHeatmap", labelKey: "modHeatmap" },
-        { key: "tokenTeams", labelKey: "modTokenTeams" },
-        { key: "tokenDetails", setting: "dashShowTokenDetails", labelKey: "modTokenDetails" },
+        { key: "tokenRankings", labelKey: "modTokenRankings" },
       ],
     },
     {
@@ -96,157 +97,6 @@
           <button type="button" class="db-sw-btn ${switchOpen ? "active" : ""}" data-toggle-switch-panel="1">⚙ ${esc(tr.modBarTitle)} ${onCount}/${allItems.length}</button>
         </div>
         ${drawerHtml}
-      </div>`;
-  }
-
-  /* ── Magpie-Inspired 28-Day Token Heatmap & 24-Hour Peak Usage Chart ── */
-
-  function renderUsageHeatmapCard(tok, fmtTokens, tr) {
-    if (!tok?.available) return "";
-    const days = Array.isArray(tok.heatmap28d) ? tok.heatmap28d : [];
-    const hours = Array.isArray(tok.hourly24) ? tok.hourly24 : [];
-    if (!days.length && !hours.length) return "";
-
-    const maxDayVal = Math.max(1, ...days.map((d) => d.tokens || d.messages || 0));
-    const activeDays = days.filter((d) => (d.tokens || d.messages || 0) > 0).length;
-    const peakDay = days.reduce((best, d) => ((d.tokens || 0) > (best?.tokens || 0) ? d : best), null);
-
-    // 4 rows (weeks) x 7 cols (days) pure SVG heatmap
-    const cell = 18, gap = 4, padX = 2, padY = 4;
-    const hmW = padX * 2 + 7 * cell + 6 * gap;
-    const hmH = padY * 2 + 4 * cell + 3 * gap;
-    const fills = ["var(--svg-track)", "rgba(16,185,129,0.28)", "rgba(16,185,129,0.52)", "rgba(16,185,129,0.78)", "#10b981"];
-
-    const cellsSvg = days.slice(0, 28).map((d, idx) => {
-      const r = Math.floor(idx / 7);
-      const c = idx % 7;
-      const val = d.tokens || d.messages || 0;
-      const ratio = val > 0 ? val / maxDayVal : 0;
-      const lvl = val <= 0 ? 0 : ratio < 0.2 ? 1 : ratio < 0.48 ? 2 : ratio < 0.78 ? 3 : 4;
-      const x = padX + c * (cell + gap);
-      const y = padY + r * (cell + gap);
-      return `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="4" fill="${fills[lvl]}"><title>${esc(d.label)}: ${esc(fmtTokens(d.tokens))} tokens · ${d.sessions} sessions</title></rect>`;
-    }).join("");
-
-    // 24-Hour Peak Usage Bar Chart
-    const hrW = 240, hrH = 88, hPadL = 6, hPadR = 6, hPadT = 10, hPadB = 18;
-    const hPlotW = hrW - hPadL - hPadR, hPlotH = hrH - hPadT - hPadB;
-    const maxHrVal = Math.max(1, ...hours.map((h) => h.tokens || h.messages || 0));
-    let peakHr = -1, peakHrV = 0;
-    hours.forEach((h) => {
-      const v = h.tokens || h.messages || 0;
-      if (v > peakHrV) { peakHrV = v; peakHr = h.hour; }
-    });
-    const bw = hPlotW / 24;
-    const hrBars = hours.map((h, i) => {
-      const v = h.tokens || h.messages || 0;
-      const bh = v > 0 ? Math.max(3, (v / maxHrVal) * hPlotH) : 2;
-      const x = hPadL + i * bw + 1;
-      const y = hPadT + hPlotH - bh;
-      const col = v <= 0 ? "var(--svg-track)" : (i === peakHr ? "#f59e0b" : "#0ea5e9");
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw - 2).toFixed(1)}" height="${bh.toFixed(1)}" rx="1.8" fill="${col}" opacity="${v > 0 ? 0.9 : 0.7}"><title>${String(i).padStart(2, "0")}:00 — ${esc(fmtTokens(h.tokens))} tokens (${h.sessions})</title></rect>`;
-    }).join("");
-    const hrTicks = [0, 6, 12, 18, 23].map((h) => {
-      const x = hPadL + h * bw + bw / 2;
-      return `<text x="${x.toFixed(1)}" y="${hrH - 4}" text-anchor="middle" fill="var(--muted)" font-size="8" font-family="ui-monospace,monospace">${String(h).padStart(2, "0")}h</text>`;
-    }).join("");
-
-    return `
-      <div class="db-two-col">
-        <div class="db-card">
-          <div class="db-card-head">
-            <span class="db-card-title">🟩 ${esc(tr.dbSecHeatmap)}</span>
-            <span class="db-scope-note">${activeDays}/28 ${esc(tr.dbDayUnit)}</span>
-          </div>
-          <div class="db-hm-wrap">
-            <svg class="db-hm-svg" viewBox="0 0 ${hmW} ${hmH}" width="${hmW}" height="${hmH}">${cellsSvg}</svg>
-            <div class="db-hm-foot">
-              <span>${peakDay && peakDay.tokens > 0 ? `${esc(tr.dbPeakDay)} ${esc(peakDay.label)} (${esc(fmtTokens(peakDay.tokens))})` : esc(tr.dbNoTokens)}</span>
-              <span class="db-hm-scale">${esc(tr.dbLow)} ${fills.map((f) => `<i style="background:${f}"></i>`).join("")} ${esc(tr.dbHigh)}</span>
-            </div>
-          </div>
-        </div>
-        <div class="db-card">
-          <div class="db-card-head">
-            <span class="db-card-title">🕒 ${esc(tr.dbSecPeakHours)}</span>
-            <span class="db-scope-note">${peakHr >= 0 ? `${esc(tr.dbPeakHr)} ${String(peakHr).padStart(2, "0")}:00` : "24h"}</span>
-          </div>
-          <svg class="db-hr-svg" viewBox="0 0 ${hrW} ${hrH}">${hrBars}${hrTicks}</svg>
-        </div>
-      </div>`;
-  }
-
-  /* ── 7-Day Daily Token Bar Chart & Top Heavy Sessions ── */
-
-  function renderDailyTokensSvg(days, fmtTokens) {
-    if (!Array.isArray(days) || !days.length) return "";
-    const W = 540, H = 96, padL = 42, padR = 10, padT = 14, padB = 20;
-    const plotW = W - padL - padR, plotH = H - padT - padB;
-    const maxVal = Math.max(1000, ...days.map((d) => d.tokens || 0));
-    const step = plotW / days.length;
-
-    const grid = [0, 0.5, 1].map((frac) => {
-      const y = padT + plotH * (1 - frac);
-      return `
-        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--svg-grid)" stroke-dasharray="2 3"/>
-        <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="8.5" font-family="ui-monospace,monospace">${frac === 0 ? "0" : esc(fmtTokens(maxVal * frac))}</text>`;
-    });
-
-    const bars = days.map((d, i) => {
-      const cx = padL + step * i + step / 2;
-      const bw = Math.min(28, step * 0.46);
-      const h = ((d.tokens || 0) / maxVal) * plotH;
-      const y = padT + plotH - h;
-      return `
-        <g>
-          ${d.tokens > 0 ? `<rect x="${(cx - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="3" fill="#f59e0b" opacity="0.88"/>` : ""}
-          ${d.tokens > 0 ? `<text x="${cx.toFixed(1)}" y="${(y - 3).toFixed(1)}" text-anchor="middle" fill="var(--kpi-tok)" font-size="8" font-weight="700">${esc(fmtTokens(d.tokens))}</text>` : ""}
-          <text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-family="ui-monospace,monospace">${esc(d.label)}</text>
-        </g>`;
-    });
-
-    return `<svg class="db-tok-trend-svg" viewBox="0 0 ${W} ${H}">${grid.join("")}${bars.join("")}</svg>`;
-  }
-
-  function renderTokenDetailsCard(tok, fmtTokens, engPillHtml, relTime, tr, filterTeamIds = null) {
-    if (!tok?.available) return "";
-    const days = tok.dailyTokens || [];
-    let sessions = tok.topSessions || [];
-    if (filterTeamIds) {
-      sessions = sessions.filter((s) => s.teamId && filterTeamIds.has(s.teamId));
-    }
-    const hasTrend = days.some((d) => (d.tokens || 0) > 0);
-    const maxTok = Math.max(1, ...sessions.map((s) => s.tokens || 0));
-
-    const sessHtml = sessions.length
-      ? sessions.map((s) => {
-          const pct = Math.min(100, Math.max(5, Math.round(((s.tokens || 0) / maxTok) * 100)));
-          const attr = s.teamId ? `data-card-bot="${esc(s.teamId)}"` : "";
-          return `
-            <div class="db-sess-row ${s.teamId ? "clickable" : ""}" ${attr}>
-              <div class="db-sess-top">
-                <span class="db-sess-title">${s.running ? `<span class="db-live-dot"></span>` : ""}${esc(s.title)}</span>
-                <span class="db-meter-stat"><b>${esc(fmtTokens(s.tokens))}</b> · ${s.messages} ${esc(tr.dbMsgUnit)}</span>
-              </div>
-              <div class="db-sess-meta">
-                ${engPillHtml(s.agent)}
-                ${s.teamName ? `<span class="db-tag">${esc(s.teamName)}</span>` : ""}
-                ${s.updatedAt ? `<span class="db-muted">${esc(relTime(s.updatedAt))}</span>` : ""}
-              </div>
-              <div class="db-meter-track sm"><div class="db-meter-fill amber" style="width:${pct}%"></div></div>
-            </div>`;
-        }).join("")
-      : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`;
-
-    return `
-      <div class="db-card">
-        <div class="db-card-head">
-          <span class="db-card-title">📈 ${esc(tr.dbSecTokDetails)}</span>
-          <span class="db-scope-note">${esc(tr.dbTokTopScope)}</span>
-        </div>
-        ${hasTrend ? renderDailyTokensSvg(days, fmtTokens) : ""}
-        <div class="db-sub-head">${esc(tr.dbSecTopSessions)}</div>
-        <div class="db-sess-list">${sessHtml}</div>
       </div>`;
   }
 
@@ -487,8 +337,6 @@
 
   window.OfficeDashboardExtras = {
     renderCategoryAndSwitchBar,
-    renderUsageHeatmapCard,
-    renderTokenDetailsCard,
     renderBranchActivityCard,
     renderAutomationsCard,
     renderLinkedRefsCard,

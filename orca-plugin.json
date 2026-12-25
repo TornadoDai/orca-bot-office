@@ -189,8 +189,14 @@
         "default": "https://orca-bot-market.tornadodai.workers.dev"
       },
       {
+        "key": "dashShowAccountQuotas",
+        "title": "Dashboard: Show Subscription Account Quotas & History",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "dashShowTokenDetails",
-        "title": "Dashboard: Show 7-Day Token Trend & Top Heavy Sessions",
+        "title": "Dashboard: Show Token Usage Overview & Model Breakdown",
         "type": "boolean",
         "default": true
       },
