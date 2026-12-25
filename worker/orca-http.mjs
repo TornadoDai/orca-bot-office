@@ -1,307 +1,33 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
+import {
+  clearProxyCache,
+  detectSystemProxy,
+  normalizeProxyUrl,
+  parseScutilProxyOutput,
+  parseWindowsProxyRegOutput,
+  redactProxyUrl,
+  resolveProxyForUrl,
+  shouldBypassProxy,
+} from "./orca-proxy.mjs";
 
-const PROXY_CACHE_TTL_MS = 30_000;
-const PROBE_TIMEOUT_MS = 1_500;
+export {
+  clearProxyCache,
+  detectSystemProxy,
+  normalizeProxyUrl,
+  parseScutilProxyOutput,
+  parseWindowsProxyRegOutput,
+  resolveProxyForUrl,
+  shouldBypassProxy,
+};
+
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
-const SUPPORTED_PROXY_PROTOCOLS = new Set(["http:", "https:", "socks:", "socks5:", "socks5h:"]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CURL_STATUS_MARKER = "\n__ORCA_HTTP_STATUS__:";
-
-let systemProxyCache = { fetchedAt: 0, platform: "", value: null };
-
-export function clearProxyCache() {
-  systemProxyCache = { fetchedAt: 0, platform: "", value: null };
-}
-
-export function normalizeProxyUrl(raw, defaultProtocol = "http:") {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return null;
-  const candidate = trimmed.includes("://") ? trimmed : `${defaultProtocol}//${trimmed}`;
-  let parsed;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return null;
-  }
-  if (!SUPPORTED_PROXY_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) return null;
-  if (parsed.protocol === "socks:") {
-    return parsed.href.replace(/^socks:/i, "socks5h:").replace(/\/+$/, "");
-  }
-  return parsed.href.replace(/\/+$/, "");
-}
-
-function redactProxyUrl(proxyUrl) {
-  try {
-    const u = new URL(proxyUrl);
-    if (u.username || u.password) {
-      u.username = "***";
-      u.password = "";
-    }
-    return u.href.replace(/\/+$/, "");
-  } catch {
-    return "proxy";
-  }
-}
-
-function buildProxyUrl(scheme, host, port) {
-  const cleanHost = String(host || "").trim();
-  if (!cleanHost) return null;
-  if (cleanHost.includes("://")) return normalizeProxyUrl(cleanHost, `${scheme}:`);
-  const cleanPort = String(port || "").trim();
-  const formattedHost = cleanHost.includes(":") && !cleanHost.startsWith("[") ? `[${cleanHost}]` : cleanHost;
-  const hostPort = cleanPort && cleanPort !== "0" ? `${formattedHost}:${cleanPort}` : formattedHost;
-  return normalizeProxyUrl(`${scheme}://${hostPort}`, `${scheme}:`);
-}
-
-function parseIpv4ToInt(ip) {
-  const parts = String(ip || "").split(".");
-  if (parts.length === 0 || parts.length > 4) return null;
-  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
-  while (nums.length < 4) nums.push(0);
-  return (((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0);
-}
-
-function matchIpv4Cidr(hostname, rule) {
-  const slashIdx = rule.indexOf("/");
-  if (slashIdx <= 0) return false;
-  const baseIp = parseIpv4ToInt(rule.slice(0, slashIdx));
-  const targetIp = parseIpv4ToInt(hostname);
-  const prefix = Number(rule.slice(slashIdx + 1));
-  if (baseIp === null || targetIp === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    return false;
-  }
-  if (prefix === 0) return true;
-  const mask = (~0 << (32 - prefix)) >>> 0;
-  return (baseIp & mask) === (targetIp & mask);
-}
-
-function splitRuleHostPort(rule) {
-  if (rule.startsWith("[")) {
-    const end = rule.indexOf("]");
-    if (end > 0) {
-      const host = rule.slice(1, end);
-      const rest = rule.slice(end + 1);
-      return { host, port: rest.startsWith(":") ? rest.slice(1) : "" };
-    }
-  }
-  const firstColon = rule.indexOf(":");
-  const lastColon = rule.lastIndexOf(":");
-  if (firstColon > 0 && firstColon === lastColon) {
-    return { host: rule.slice(0, firstColon), port: rule.slice(firstColon + 1) };
-  }
-  return { host: rule, port: "" };
-}
-
-function matchNoProxyRule(hostname, port, rawRule) {
-  const rule = String(rawRule || "").trim().toLowerCase();
-  if (!rule) return false;
-  if (rule === "*") return true;
-  if (rule === "<local>") {
-    return !hostname.includes(".") || hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
-  }
-  if (rule.includes("/") && matchIpv4Cidr(hostname, rule)) return true;
-
-  const { host: rawHost, port: rulePort } = splitRuleHostPort(rule);
-  if (rulePort && rulePort !== port) return false;
-  const host = rawHost.replace(/^\[|\]$/g, "");
-  if (!host) return false;
-  if (host === hostname) return true;
-  if (host.startsWith("*.")) {
-    const suffix = host.slice(2);
-    return hostname === suffix || hostname.endsWith(`.${suffix}`);
-  }
-  if (host.startsWith(".")) {
-    const suffix = host.slice(1);
-    return hostname === suffix || hostname.endsWith(`.${suffix}`);
-  }
-  if (host.includes("*")) {
-    const escaped = host.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
-    return new RegExp(`^${escaped}$`, "i").test(hostname);
-  }
-  return hostname.endsWith(`.${host}`);
-}
-
-export function shouldBypassProxy(targetUrl, noProxyInput) {
-  if (!noProxyInput) return false;
-  let url;
-  try {
-    url = targetUrl instanceof URL ? targetUrl : new URL(String(targetUrl));
-  } catch {
-    return false;
-  }
-  const rules = Array.isArray(noProxyInput)
-    ? noProxyInput
-    : String(noProxyInput)
-        .split(/[,;\s]+/)
-        .filter(Boolean);
-  if (!rules.length) return false;
-
-  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  const port = url.port || (url.protocol === "https:" ? "443" : "80");
-  return rules.some((rule) => matchNoProxyRule(hostname, port, rule));
-}
-
-export function parseScutilProxyOutput(output) {
-  const dict = {};
-  const exceptions = [];
-  const lines = String(output || "").split(/\r?\n/);
-  let inExceptions = false;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (inExceptions) {
-      if (line === "}") {
-        inExceptions = false;
-        continue;
-      }
-      const itemMatch = line.match(/^\d+\s*:\s*(.+)$/);
-      if (itemMatch) exceptions.push(itemMatch[1].trim());
-      continue;
-    }
-    if (/^ExceptionsList\s*:\s*<array>\s*\{/.test(line)) {
-      inExceptions = true;
-      continue;
-    }
-    const kv = line.match(/^([A-Za-z0-9_]+)\s*:\s*(.+)$/);
-    if (kv) dict[kv[1]] = kv[2].trim();
-  }
-
-  return {
-    http: dict.HTTPEnable === "1" ? buildProxyUrl("http", dict.HTTPProxy, dict.HTTPPort) : null,
-    https: dict.HTTPSEnable === "1" ? buildProxyUrl("http", dict.HTTPSProxy, dict.HTTPSPort) : null,
-    socks: dict.SOCKSEnable === "1" ? buildProxyUrl("socks5h", dict.SOCKSProxy, dict.SOCKSPort) : null,
-    exceptions,
-  };
-}
-
-export function parseWindowsProxyRegOutput(output) {
-  const empty = { http: null, https: null, socks: null, exceptions: [] };
-  const values = {};
-  const lines = String(output || "").split(/\r?\n/);
-
-  for (const rawLine of lines) {
-    const match = rawLine.match(/^\s*(ProxyEnable|ProxyServer|ProxyOverride)\s+REG_[A-Z0-9_]+\s+(.*)$/i);
-    if (match) values[match[1].toLowerCase()] = match[2].trim();
-  }
-
-  const enableRaw = values.proxyenable || "";
-  const enabled = enableRaw ? Number(enableRaw) : 0;
-  if (!Number.isFinite(enabled) || enabled === 0) return empty;
-
-  const exceptions = String(values.proxyoverride || "")
-    .split(";")
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const serverRaw = String(values.proxyserver || "").trim();
-  if (!serverRaw) return { ...empty, exceptions };
-
-  const result = { http: null, https: null, socks: null, exceptions };
-  if (serverRaw.includes("=")) {
-    for (const part of serverRaw.split(";")) {
-      const idx = part.indexOf("=");
-      if (idx <= 0) continue;
-      const proto = part.slice(0, idx).trim().toLowerCase();
-      const addr = part.slice(idx + 1).trim();
-      if (proto === "http") result.http = normalizeProxyUrl(addr, "http:");
-      else if (proto === "https") result.https = normalizeProxyUrl(addr, "http:");
-      else if (proto === "socks" || proto === "socks5") result.socks = normalizeProxyUrl(addr, "socks5h:");
-    }
-    return result;
-  }
-
-  if (/^socks/i.test(serverRaw)) {
-    result.socks = normalizeProxyUrl(serverRaw, "socks5h:");
-  } else {
-    const normalized = normalizeProxyUrl(serverRaw, "http:");
-    result.http = normalized;
-    result.https = normalized;
-  }
-  return result;
-}
-
-function defaultExecRunner(cmd, args, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, encoding: "utf8" }, (err, stdout) => {
-      if (err) reject(err);
-      else resolve(String(stdout || ""));
-    });
-  });
-}
-
-export async function detectSystemProxy(options = {}) {
-  const platform = options.platform ?? process.platform;
-  const now = options.now ?? Date.now();
-  const bypassCache = Boolean(options.bypassCache || options.execRunner);
-  const runner = options.execRunner || defaultExecRunner;
-  const empty = { http: null, https: null, socks: null, exceptions: [] };
-
-  if (
-    !bypassCache &&
-    systemProxyCache.value &&
-    systemProxyCache.platform === platform &&
-    now - systemProxyCache.fetchedAt < PROXY_CACHE_TTL_MS
-  ) {
-    return systemProxyCache.value;
-  }
-
-  let detected = empty;
-  try {
-    if (platform === "darwin") {
-      const out = await runner("scutil", ["--proxy"], PROBE_TIMEOUT_MS);
-      detected = parseScutilProxyOutput(out);
-    } else if (platform === "win32") {
-      const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-      const out = await runner("reg", ["query", key], PROBE_TIMEOUT_MS);
-      detected = parseWindowsProxyRegOutput(out);
-    }
-  } catch {
-    detected = empty;
-  }
-
-  if (!bypassCache) {
-    systemProxyCache = { fetchedAt: now, platform, value: detected };
-  }
-  return detected;
-}
-
-export async function resolveProxyForUrl(targetUrl, options = {}) {
-  let url;
-  try {
-    url = targetUrl instanceof URL ? targetUrl : new URL(String(targetUrl));
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-
-  const env = options.env ?? process.env;
-  const envNoProxy = env.NO_PROXY || env.no_proxy || "";
-  if (shouldBypassProxy(url, envNoProxy)) return null;
-
-  const envKeys =
-    url.protocol === "https:"
-      ? ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-      : ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
-
-  for (const key of envKeys) {
-    const candidate = normalizeProxyUrl(env[key]);
-    if (candidate) return candidate;
-  }
-
-  const sys = options.systemProxy !== undefined ? options.systemProxy : await detectSystemProxy(options);
-  if (!sys) return null;
-  if (shouldBypassProxy(url, sys.exceptions)) return null;
-
-  if (url.protocol === "https:") return sys.https || sys.http || sys.socks || null;
-  return sys.http || sys.socks || null;
-}
 
 export function formatNetworkError(err, timeoutMs) {
   if (!err) return "Unknown network error";
@@ -342,20 +68,66 @@ function normalizeRequestHeaders(rawHeaders, bodyBuf) {
   return headers;
 }
 
-function collectResponseText(res, maxBytes = MAX_RESPONSE_BYTES) {
+function makeResponseLimitError(maxBytes) {
+  const err = new Error(`Response exceeded ${maxBytes} bytes`);
+  err.code = "ERESPONSE_TOO_LARGE";
+  err.noFallback = true;
+  return err;
+}
+
+function collectResponseBuffer(res, opts = {}) {
+  const maxBytes = opts.maxBytes ?? MAX_RESPONSE_BYTES;
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { res.destroy(); } catch {}
+      reject(err);
+    };
+
+    if (typeof opts.onHeaders === "function") {
+      try {
+        if (opts.onHeaders(res.statusCode || 0, res.headers || {}) === "skip-body") {
+          settled = true;
+          try { res.destroy(); } catch {}
+          resolve(Buffer.alloc(0));
+          return;
+        }
+      } catch (err) {
+        fail(err);
+        return;
+      }
+    }
+
+    const clRaw = res.headers?.["content-length"];
+    if (clRaw !== undefined) {
+      const cl = Number(Array.isArray(clRaw) ? clRaw[0] : clRaw);
+      if (Number.isFinite(cl) && cl > maxBytes) {
+        fail(makeResponseLimitError(maxBytes));
+        return;
+      }
+    }
+
     const chunks = [];
     let total = 0;
     res.on("data", (chunk) => {
-      total += chunk.length;
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
       if (total > maxBytes) {
-        res.destroy(new Error(`Response exceeded ${maxBytes} bytes`));
+        fail(makeResponseLimitError(maxBytes));
         return;
       }
-      chunks.push(chunk);
+      chunks.push(buf);
     });
-    res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    res.on("error", reject);
+    res.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, total));
+    });
+    res.on("error", (err) => fail(err));
+    res.on("aborted", () => fail(new Error("Response stream aborted")));
   });
 }
 
@@ -413,8 +185,8 @@ function sendTunneledHttpsRequest(socket, target, targetPort, options, done) {
 
   const innerReq = https.request(reqOpts, async (res) => {
     try {
-      const text = await collectResponseText(res);
-      done(null, { status: res.statusCode || 0, headers: res.headers, text });
+      const buffer = await collectResponseBuffer(res, { maxBytes: options.maxBytes, onHeaders: options.onHeaders });
+      done(null, { status: res.statusCode || 0, headers: res.headers, buffer, text: options.binary ? "" : buffer.toString("utf8") });
     } catch (err) {
       done(err);
     }
@@ -481,16 +253,21 @@ function requestViaHttpForward(target, proxy, options, timeoutMs) {
     if (proxyAuth) reqHeaders["Proxy-Authorization"] = proxyAuth;
 
     let settled = false;
+    let req = null;
     const done = (err, val) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (err) reject(err);
-      else resolve(val);
+      if (err) {
+        try { req?.destroy(); } catch {}
+        reject(err);
+      } else {
+        resolve(val);
+      }
     };
 
     const proxyMod = proxy.protocol === "https:" ? https : http;
-    const req = proxyMod.request(
+    req = proxyMod.request(
       {
         host: proxy.hostname,
         port: proxyPort,
@@ -501,8 +278,8 @@ function requestViaHttpForward(target, proxy, options, timeoutMs) {
       },
       async (res) => {
         try {
-          const text = await collectResponseText(res);
-          done(null, { status: res.statusCode || 0, headers: res.headers, text });
+          const buffer = await collectResponseBuffer(res, { maxBytes: options.maxBytes, onHeaders: options.onHeaders });
+          done(null, { status: res.statusCode || 0, headers: res.headers, buffer, text: options.binary ? "" : buffer.toString("utf8") });
         } catch (err) {
           done(err);
         }
@@ -681,6 +458,209 @@ export async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000, 
     const direct = await directFetch(url, options, timeoutMs);
     return parseJsonResponse(direct);
   } catch (err) {
+    const wrapped = new Error(formatNetworkError(err, timeoutMs));
+    wrapped.cause = err;
+    throw wrapped;
+  }
+}
+
+function makePinnedLookup(pinned) {
+  return (_host, opts, cb) => {
+    const callback = typeof opts === "function" ? opts : cb;
+    const wantAll = typeof opts === "object" && opts && opts.all;
+    if (wantAll) callback(null, [{ address: pinned.address, family: pinned.family }]);
+    else callback(null, pinned.address, pinned.family);
+  };
+}
+
+function requestDirectSingleHop(target, options, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const method = String(options.method || "GET").toUpperCase();
+    const reqHeaders = normalizeRequestHeaders(options.headers, null);
+    reqHeaders.Connection = "close";
+    const isHttps = target.protocol === "https:";
+    const mod = isHttps ? https : http;
+    const reqOpts = {
+      hostname: target.hostname.replace(/^\[|\]$/g, ""),
+      port: Number(target.port || (isHttps ? 443 : 80)),
+      path: `${target.pathname}${target.search}`,
+      method,
+      headers: reqHeaders,
+      agent: false,
+    };
+    if (options.pinnedAddress) reqOpts.lookup = makePinnedLookup(options.pinnedAddress);
+    if (isHttps) {
+      reqOpts.rejectUnauthorized = options.rejectUnauthorized ?? true;
+      if (options.ca) reqOpts.ca = options.ca;
+      if (!net.isIP(reqOpts.hostname)) reqOpts.servername = reqOpts.hostname;
+    }
+
+    let settled = false;
+    let req = null;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        try { req?.destroy(); } catch {}
+        reject(err);
+      } else {
+        resolve(val);
+      }
+    };
+
+    req = mod.request(reqOpts, async (res) => {
+      try {
+        const buffer = await collectResponseBuffer(res, { maxBytes: options.maxBytes, onHeaders: options.onHeaders });
+        done(null, { status: res.statusCode || 0, headers: res.headers || {}, buffer });
+      } catch (err) {
+        done(err);
+      }
+    });
+
+    const timer = setTimeout(() => {
+      const err = new Error(`Request timed out after ${timeoutMs}ms`);
+      err.code = "ETIMEDOUT";
+      done(err);
+    }, timeoutMs);
+
+    req.on("error", (err) => done(err));
+    req.end();
+  });
+}
+
+function parseRawHttpHeaderBlock(rawHeaderStr) {
+  const lines = rawHeaderStr.split(/\r?\n/);
+  const statusMatch = (lines.shift() || "").match(/^HTTP\/\d+(?:\.\d+)?\s+(\d{3})/i);
+  const status = statusMatch ? Number(statusMatch[1]) : 0;
+  const headers = {};
+  for (const line of lines) {
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim().toLowerCase();
+    const v = line.slice(idx + 1).trim();
+    if (k) headers[k] = headers[k] ? `${headers[k]}, ${v}` : v;
+  }
+  return { status, headers };
+}
+
+function requestViaCurlSocksBinary(targetUrl, proxyUrl, options, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
+    const socksProxy = proxyUrl.replace(/^socks5?:/i, "socks5h:");
+    const maxSec = String(Math.max(1, Math.ceil(timeoutMs / 1000)));
+    const args = ["-sS", "-i", "--proxy", socksProxy, "--max-time", maxSec, "-X", String(options.method || "GET").toUpperCase()];
+    if (options.rejectUnauthorized === false) args.push("-k");
+    for (const [k, v] of Object.entries(options.headers || {})) {
+      if (v === undefined || v === null) continue;
+      const ck = String(k).replace(/[\r\n:]/g, ""), cv = String(v).replace(/[\r\n]/g, "");
+      if (ck) args.push("-H", `${ck}: ${cv}`);
+    }
+    args.push("--", String(targetUrl));
+
+    const child = spawn(resolveCurlBinary(), args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let headerBuf = Buffer.alloc(0), headersParsed = false, status = 0, headers = {}, bodyTotal = 0, settled = false;
+    const bodyChunks = [], stderrChunks = [];
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      if (err) { try { child.kill("SIGKILL"); } catch {} reject(err); }
+      else resolve(val);
+    };
+    const killTimer = setTimeout(() => {
+      done(Object.assign(new Error(`Request timed out after ${timeoutMs}ms`), { code: "ETIMEDOUT" }));
+    }, timeoutMs + 1000);
+
+    const pushBody = (buf) => {
+      if (!buf.length) return;
+      bodyTotal += buf.length;
+      if (bodyTotal > maxBytes) return done(makeResponseLimitError(maxBytes));
+      bodyChunks.push(buf);
+    };
+
+    child.stdout.on("data", (chunk) => {
+      if (settled) return;
+      if (headersParsed) return pushBody(chunk);
+      headerBuf = Buffer.concat([headerBuf, chunk]);
+      while (!headersParsed) {
+        const sep = headerBuf.indexOf("\r\n\r\n");
+        if (sep < 0) {
+          if (headerBuf.length > 65536) return done(new Error("SOCKS5 proxy response headers too large"));
+          return;
+        }
+        const parsed = parseRawHttpHeaderBlock(headerBuf.subarray(0, sep).toString("latin1"));
+        headerBuf = headerBuf.subarray(sep + 4);
+        if (parsed.status >= 100 && parsed.status < 200) continue;
+        status = parsed.status;
+        headers = parsed.headers;
+        headersParsed = true;
+        if (typeof options.onHeaders === "function") {
+          try {
+            if (options.onHeaders(status, headers) === "skip-body") {
+              try { child.kill("SIGKILL"); } catch {}
+              return done(null, { status, headers, buffer: Buffer.alloc(0) });
+            }
+          } catch (err) {
+            return done(err);
+          }
+        }
+        const cl = Number(headers["content-length"]);
+        if (Number.isFinite(cl) && cl > maxBytes) return done(makeResponseLimitError(maxBytes));
+        pushBody(headerBuf);
+        headerBuf = Buffer.alloc(0);
+      }
+    });
+    child.stderr.on("data", (c) => stderrChunks.push(c));
+    child.on("error", (err) => done(err));
+    child.on("close", (code) => {
+      if (settled) return;
+      if (code !== 0) return done(new Error(Buffer.concat(stderrChunks).toString("utf8").trim() || `curl SOCKS5 proxy failed (exit ${code})`));
+      if (!headersParsed) return done(new Error("curl SOCKS5 proxy returned malformed response"));
+      done(null, { status, headers, buffer: Buffer.concat(bodyChunks, bodyTotal) });
+    });
+  });
+}
+
+export async function fetchBinarySingleHop(url, options = {}, timeoutMs = 7000, transportOpts = {}) {
+  const target = url instanceof URL ? url : new URL(String(url));
+  const proxyUrl =
+    transportOpts.proxyUrl !== undefined
+      ? normalizeProxyUrl(transportOpts.proxyUrl)
+      : await resolveProxyForUrl(target, transportOpts);
+  const reqOpts = { ...options, binary: true };
+
+  const runDirect = async () => {
+    const pinnedAddress = typeof transportOpts.resolveDirect === "function" ? await transportOpts.resolveDirect(target) : null;
+    return requestDirectSingleHop(target, { ...reqOpts, pinnedAddress }, timeoutMs);
+  };
+
+  if (proxyUrl) {
+    try {
+      const proxy = new URL(proxyUrl);
+      if (/^socks/i.test(proxyUrl)) return await requestViaCurlSocksBinary(target.href, proxyUrl, reqOpts, timeoutMs);
+      return target.protocol === "https:"
+        ? await requestViaHttpConnect(target, proxy, reqOpts, timeoutMs)
+        : await requestViaHttpForward(target, proxy, reqOpts, timeoutMs);
+    } catch (proxyErr) {
+      if (proxyErr?.noFallback) throw proxyErr;
+      try {
+        return await runDirect();
+      } catch (directErr) {
+        if (directErr?.noFallback) throw directErr;
+        const pMsg = formatNetworkError(proxyErr, timeoutMs);
+        const dMsg = formatNetworkError(directErr, timeoutMs);
+        const err = new Error(`Proxy (${redactProxyUrl(proxyUrl)}) failed: ${pMsg}; direct fallback failed: ${dMsg}`);
+        err.cause = directErr;
+        throw err;
+      }
+    }
+  }
+
+  try {
+    return await runDirect();
+  } catch (err) {
+    if (err?.noFallback) throw err;
     const wrapped = new Error(formatNetworkError(err, timeoutMs));
     wrapped.cause = err;
     throw wrapped;

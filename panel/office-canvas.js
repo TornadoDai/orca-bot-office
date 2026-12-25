@@ -608,6 +608,11 @@
         this.windowImg = img;
         this.scenes.forEach((s) => s.layoutAndBake());
       };
+      img.onerror = () => {
+        if (this.windowImgSrc !== next) return;
+        this.windowImg = null;
+        this.scenes.forEach((s) => s.layoutAndBake());
+      };
       img.src = next;
     }
 

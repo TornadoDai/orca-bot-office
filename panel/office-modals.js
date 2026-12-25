@@ -366,27 +366,64 @@
     drawCard();
   }
 
-  function compressWindowImageToDataUrl(file) {
+  const ALLOWED_WINDOW_MIMES = new Set([
+    "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif",
+  ]);
+  const MAX_WINDOW_UPLOAD_FILE_BYTES = 15 * 1024 * 1024;
+  const MAX_WINDOW_DATA_URL_LEN = 310_000;
+
+  function compressWindowImageToDataUrl(file, tr) {
     return new Promise((resolve, reject) => {
+      if (!file || !file.size) {
+        reject(new Error(tr?.winInvalidFile || "Invalid image file"));
+        return;
+      }
+      if (file.size > MAX_WINDOW_UPLOAD_FILE_BYTES) {
+        reject(new Error(tr?.winFileTooLarge || "Image file is too large"));
+        return;
+      }
+      const mime = String(file.type || "").toLowerCase();
+      const name = String(file.name || "").toLowerCase();
+      if ((mime && !ALLOWED_WINDOW_MIMES.has(mime)) || /\.svgz?$/i.test(name)) {
+        reject(new Error(tr?.winInvalidFile || "Only raster image files are supported"));
+        return;
+      }
+
       const reader = new FileReader();
-      reader.onerror = () => reject(new Error("Failed to read file"));
+      reader.onerror = () => reject(new Error(tr?.winInvalidFile || "Failed to read file"));
       reader.onload = () => {
+        const resultStr = String(reader.result || "");
+        if (/^data:image\/svg\+xml/i.test(resultStr)) {
+          reject(new Error(tr?.winInvalidFile || "SVG images are not supported"));
+          return;
+        }
         const img = new Image();
-        img.onerror = () => reject(new Error("Invalid image file"));
+        img.onerror = () => reject(new Error(tr?.winInvalidFile || "Invalid image file"));
         img.onload = () => {
+          if (!img.naturalWidth || !img.naturalHeight) {
+            reject(new Error(tr?.winInvalidFile || "Invalid image dimensions"));
+            return;
+          }
           const maxW = 768;
           const maxH = 360;
-          const scale = Math.min(1, maxW / img.width, maxH / img.height);
-          const cw = Math.max(120, Math.round(img.width * scale));
-          const ch = Math.max(60, Math.round(img.height * scale));
+          const scale = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight);
+          const cw = Math.max(120, Math.round(img.naturalWidth * scale));
+          const ch = Math.max(60, Math.round(img.naturalHeight * scale));
           const c = document.createElement("canvas");
           c.width = cw;
           c.height = ch;
           const ctx = c.getContext("2d");
           ctx.drawImage(img, 0, 0, cw, ch);
-          resolve(c.toDataURL("image/jpeg", 0.82));
+          for (const q of [0.82, 0.68, 0.55]) {
+            const out = c.toDataURL("image/jpeg", q);
+            if (out.length <= MAX_WINDOW_DATA_URL_LEN) {
+              resolve(out);
+              return;
+            }
+          }
+          reject(new Error(tr?.winFileTooLarge || "Compressed image exceeds storage limit"));
         };
-        img.src = String(reader.result || "");
+        img.src = resultStr;
       };
       reader.readAsDataURL(file);
     });
@@ -403,14 +440,29 @@
     let currentCity = snapshot?.settings?.windowCity || "default";
     let currentTime = snapshot?.settings?.windowTimeMode || "auto";
     let currentUrl = snapshot?.settings?.windowCustomUrl || "";
-    let currentRefresh = Number(snapshot?.settings?.windowRefreshSeconds || 60);
+    let draftUrl = currentUrl;
+    let currentRefresh = Math.max(30, Math.min(600, Math.round(Number(snapshot?.settings?.windowRefreshSeconds || 60))));
     let currentImg = windowImg || null;
     let statusHint = "";
+    const errText = (err) => (tr.winSaveFail ? tr.winSaveFail(err) : tr.decSendFail(err));
+
+    const loadPreviewImg = (dataUrl, onDone) => {
+      if (!dataUrl) {
+        currentImg = null;
+        onDone();
+        return;
+      }
+      const im = new Image();
+      im.onload = () => { currentImg = im; onDone(); };
+      im.onerror = () => { currentImg = null; onDone(); };
+      im.src = dataUrl;
+    };
 
     const drawCard = () => {
       const previewUrl = ow.renderPreviewDataUrl(currentCity, currentTime, currentImg, 360, 108);
       const resolvedPeriod = ow.resolveTimePeriod(currentTime);
       const resolvedTm = ow.timeMeta(resolvedPeriod);
+      const refreshOpts = [...new Set([30, 60, 120, 300, currentRefresh])].sort((a, b) => a - b);
 
       root.innerHTML = `
         <div class="card-backdrop" id="cardBackdrop">
@@ -425,7 +477,7 @@
             </div>
 
             <div class="om-win-preview-wrap">
-              <img class="om-win-preview-img" src="${previewUrl}" alt="" />
+              <img class="om-win-preview-img" src="${esc(previewUrl)}" alt="" />
               <span class="om-win-preview-badge">${esc(ow.cityMeta(currentCity).icon)} ${esc(ow.cityMeta(currentCity)[lang])} · ${esc(resolvedTm.icon)} ${esc(resolvedTm[lang])}</span>
             </div>
 
@@ -452,14 +504,14 @@
               <div class="om-win-custom-box">
                 <div class="om-lbl">${esc(tr.winCustomTitle)}</div>
                 <div class="om-win-url-row">
-                  <input class="om-input" id="winUrlInput" type="url" value="${esc(currentUrl)}" placeholder="${esc(tr.winUrlPh)}" />
+                  <input class="om-input" id="winUrlInput" type="url" value="${esc(draftUrl)}" placeholder="${esc(tr.winUrlPh)}" />
                   <select class="om-input om-win-sec" id="winRefreshSel" title="${esc(tr.winRefreshLbl)}">
-                    ${[30, 60, 120, 300].map((s) => `<option value="${s}" ${currentRefresh === s ? "selected" : ""}>${s}s</option>`).join("")}
+                    ${refreshOpts.map((s) => `<option value="${s}" ${currentRefresh === s ? "selected" : ""}>${s}s</option>`).join("")}
                   </select>
                   <button type="button" class="ic-btn om-primary" id="winApplyUrlBtn">${esc(tr.winApplyUrl)}</button>
                 </div>
                 <div class="om-win-upload-row">
-                  <input type="file" id="winImgFile" accept="image/*" style="display:none" />
+                  <input type="file" id="winImgFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" style="display:none" />
                   <button type="button" class="ic-btn" id="winPickImgBtn">📁 ${esc(tr.winPickImg)}</button>
                   ${(currentUrl || currentImg) ? `<button type="button" class="ic-btn secondary" id="winClearImgBtn">${esc(tr.winClearImg)}</button>` : ""}
                   <span class="om-hint">${esc(statusHint || tr.winCustomHint)}</span>
@@ -476,36 +528,51 @@
       document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") onClose(); });
       document.getElementById("icCloseBtn")?.addEventListener("click", onClose);
       document.getElementById("icDismissBtn")?.addEventListener("click", onClose);
+      document.getElementById("winUrlInput")?.addEventListener("input", (e) => { draftUrl = e.target.value; });
 
       root.querySelectorAll("[data-win-city]").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          const prevCity = currentCity;
           const nextCity = btn.getAttribute("data-win-city") || "default";
           currentCity = nextCity;
           statusHint = "";
           try {
-            const res = await saveWindowView({ city: currentCity, timeMode: currentTime });
-            if (res?.dataUrl) {
-              const im = new Image();
-              im.onload = () => { currentImg = im; drawCard(); };
-              im.src = res.dataUrl;
+            const res = await saveWindowView({ city: nextCity, timeMode: currentTime });
+            if (nextCity === "custom" && res?.error) {
+              statusHint = `⚠ ${res.error}`;
+              showToast(errText(res.error), true);
+            } else {
+              showToast(tr.winSavedToast, false);
             }
-            showToast(tr.winSavedToast, false);
-            drawCard();
+            if (nextCity === "custom") {
+              loadPreviewImg(res?.dataUrl || "", drawCard);
+            } else {
+              currentImg = null;
+              drawCard();
+            }
           } catch (err) {
-            showToast(tr.decSendFail(err?.message || err), true);
+            currentCity = prevCity;
+            statusHint = `⚠ ${err?.message || err}`;
+            showToast(errText(err?.message || err), true);
+            drawCard();
           }
         });
       });
 
       root.querySelectorAll("[data-win-time]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          currentTime = btn.getAttribute("data-win-time") || "auto";
+          const prevTime = currentTime;
+          const nextTime = btn.getAttribute("data-win-time") || "auto";
+          currentTime = nextTime;
           try {
-            await saveWindowView({ city: currentCity, timeMode: currentTime });
+            await saveWindowView({ city: currentCity, timeMode: nextTime });
             showToast(tr.winSavedToast, false);
             drawCard();
           } catch (err) {
-            showToast(tr.decSendFail(err?.message || err), true);
+            currentTime = prevTime;
+            statusHint = `⚠ ${err?.message || err}`;
+            showToast(errText(err?.message || err), true);
+            drawCard();
           }
         });
       });
@@ -513,13 +580,11 @@
       document.getElementById("winApplyUrlBtn")?.addEventListener("click", async () => {
         const urlVal = String(document.getElementById("winUrlInput")?.value || "").trim();
         const secVal = Number(document.getElementById("winRefreshSel")?.value || 60);
+        draftUrl = urlVal;
         if (!urlVal) {
           showToast(tr.winNeedUrl, true);
           return;
         }
-        currentUrl = urlVal;
-        currentRefresh = secVal;
-        currentCity = "custom";
         const btn = document.getElementById("winApplyUrlBtn");
         if (btn) btn.disabled = true;
         try {
@@ -530,23 +595,23 @@
             refreshSeconds: secVal,
             forceFetch: true,
           });
+          currentCity = "custom";
+          currentUrl = urlVal;
+          draftUrl = urlVal;
+          currentRefresh = secVal;
           if (res?.error) {
             statusHint = `⚠ ${res.error}`;
-            showToast(tr.decSendFail(res.error), true);
+            showToast(errText(res.error), true);
           } else {
             statusHint = tr.winLiveOk(secVal);
             showToast(tr.winSavedToast, false);
           }
-          if (res?.dataUrl) {
-            const im = new Image();
-            im.onload = () => { currentImg = im; drawCard(); };
-            im.src = res.dataUrl;
-          } else {
-            drawCard();
-          }
+          loadPreviewImg(res?.dataUrl || "", drawCard);
         } catch (err) {
-          showToast(tr.decSendFail(err?.message || err), true);
-          if (btn) btn.disabled = false;
+          const msg = err?.message || String(err);
+          statusHint = `⚠ ${msg}`;
+          showToast(errText(msg), true);
+          drawCard();
         }
       });
 
@@ -556,33 +621,40 @@
 
       document.getElementById("winImgFile")?.addEventListener("change", async (e) => {
         const file = e.target.files?.[0];
+        e.target.value = "";
         if (!file) return;
         try {
-          const dataUrl = await compressWindowImageToDataUrl(file);
+          const dataUrl = await compressWindowImageToDataUrl(file, tr);
+          await saveWindowView({ city: "custom", timeMode: currentTime, dataUrl });
           currentCity = "custom";
           currentUrl = "";
+          draftUrl = "";
           statusHint = "";
-          await saveWindowView({ city: "custom", timeMode: currentTime, dataUrl });
-          const im = new Image();
-          im.onload = () => { currentImg = im; drawCard(); };
-          im.src = dataUrl;
+          loadPreviewImg(dataUrl, drawCard);
           showToast(tr.winSavedToast, false);
         } catch (err) {
-          showToast(tr.decSendFail(err?.message || err), true);
+          const msg = err?.message || String(err);
+          statusHint = `⚠ ${msg}`;
+          showToast(errText(msg), true);
+          drawCard();
         }
       });
 
       document.getElementById("winClearImgBtn")?.addEventListener("click", async () => {
-        currentUrl = "";
-        currentImg = null;
-        currentCity = "default";
-        statusHint = "";
         try {
           await saveWindowView({ city: "default", timeMode: currentTime, clearImage: true });
+          currentUrl = "";
+          draftUrl = "";
+          currentImg = null;
+          currentCity = "default";
+          statusHint = "";
           showToast(tr.winSavedToast, false);
           drawCard();
         } catch (err) {
-          showToast(tr.decSendFail(err?.message || err), true);
+          const msg = err?.message || String(err);
+          statusHint = `⚠ ${msg}`;
+          showToast(errText(msg), true);
+          drawCard();
         }
       });
     };

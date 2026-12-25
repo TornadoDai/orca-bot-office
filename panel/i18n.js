@@ -212,6 +212,9 @@ window.OFFICE_I18N = {
     winNeedUrl: "请先输入有效的 https:// 实景图片地址",
     winLiveOk: (s) => `✓ 实景快照已加载，每 ${s} 秒自动刷新`,
     winSavedToast: "✓ 窗外风景已更新",
+    winSaveFail: (e) => `窗景更新失败：${e}`,
+    winInvalidFile: "仅支持 PNG / JPG / WebP / GIF / AVIF 图片文件（不支持 SVG）",
+    winFileTooLarge: "图片文件过大（上限 15 MB），请压缩后再上传",
   },
   en: {
     title: "Bot Office",
@@ -426,6 +429,9 @@ window.OFFICE_I18N = {
     winNeedUrl: "Please enter a valid https:// snapshot image URL first",
     winLiveOk: (s) => `✓ Live snapshot loaded, refreshing every ${s}s`,
     winSavedToast: "✓ Office window scenery updated",
+    winSaveFail: (e) => `Window view failed: ${e}`,
+    winInvalidFile: "Only PNG / JPG / WebP / GIF / AVIF images are supported (SVG is not allowed)",
+    winFileTooLarge: "Image file is too large (max 15 MB); please choose a smaller image",
   },
 };
 

@@ -87,9 +87,7 @@ async function openTasksView() {
   catch (err) { console.error("openTasksView failed:", err); }
 }
 async function openExternalUrl(url) {
-  if (url && orcaApi?.shell?.openExternal) {
-    await orcaApi.shell.openExternal(url).catch(() => {});
-  }
+  if (url && orcaApi?.shell?.openExternal) await orcaApi.shell.openExternal(url).catch(() => {});
 }
 async function sendDecision(payload) {
   if (!orcaApi?.plugin?.request) throw new Error("Orca plugin bridge unavailable");
@@ -103,38 +101,17 @@ async function saveOwnerAvatar(payload) {
   if (!snapshot) snapshot = { settings: {} };
   if (!snapshot.settings) snapshot.settings = {};
   snapshot.settings.ownerAvatarMode = payload.mode || "empty";
-  if (payload.clearImage) {
-    delete avatars.__owner__;
-  } else if (payload.dataUrl) {
-    avatars.__owner__ = payload.dataUrl;
-  }
+  if (payload.clearImage) delete avatars.__owner__;
+  else if (payload.dataUrl) avatars.__owner__ = payload.dataUrl;
   towerMgr.setAvatars(avatars);
   render();
-  if (orcaApi?.plugin?.request) {
-    await orcaApi.plugin.request("office.setOwnerAvatar", payload);
-  }
+  if (orcaApi?.plugin?.request) await orcaApi.plugin.request("office.setOwnerAvatar", payload);
 }
-async function saveWindowView(payload) {
-  if (!snapshot) snapshot = { settings: {} };
-  if (!snapshot.settings) snapshot.settings = {};
-  if (payload.city) snapshot.settings.windowCity = payload.city;
-  if (payload.timeMode) snapshot.settings.windowTimeMode = payload.timeMode;
-  if (typeof payload.customUrl === "string") snapshot.settings.windowCustomUrl = payload.customUrl;
-  if (payload.refreshSeconds !== undefined) snapshot.settings.windowRefreshSeconds = payload.refreshSeconds;
-  if (payload.clearImage) {
-    snapshot.settings.windowCustomUrl = "";
-    towerMgr.setWindowImage("");
-  } else if (payload.dataUrl) {
-    snapshot.settings.windowCustomUrl = "";
-    towerMgr.setWindowImage(payload.dataUrl);
-  }
-  render();
-  if (orcaApi?.plugin?.request) {
-    const res = await orcaApi.plugin.request("office.setWindowView", payload);
-    if (res?.dataUrl) towerMgr.setWindowImage(res.dataUrl);
-    return res;
-  }
-  return { ok: true };
+function saveWindowView(payload) {
+  return window.OfficeWindows.saveWindowViewRequest(
+    { orcaApi, getSnapshot: () => snapshot, setSnapshot: (s) => { snapshot = s; }, towerMgr, render },
+    payload
+  );
 }
 function jumpToBotDecision(bot) {
   if (bot.selfNeedsDecision && bot.worktreeId) { void openWorkspace(bot.worktreeId, true); return; }
@@ -144,38 +121,21 @@ function jumpToBotDecision(bot) {
   else void openTasksView();
 }
 
+const MODAL_HOTSPOT_KINDS = { ownerDesk: "ownerDesk", hireDesk: "hire", windowView: "windowView" };
 const towerMgr = new window.OfficeTowerEngine({
   onRedDotClick(node) {
     if (node.kind === "bot") jumpToBotDecision(node.bot);
     else if (node.worker?.worktreeId) void openWorkspace(node.worker.worktreeId, true);
   },
   onActorClick(node) {
-    if (node.kind === "ownerDesk") {
-      openCard = { kind: "ownerDesk" };
-      renderModal();
-      return;
-    }
-    if (node.kind === "hireDesk") {
-      openCard = { kind: "hire" };
-      renderModal();
-      return;
-    }
-    if (node.kind === "windowView") {
-      openCard = { kind: "windowView" };
-      renderModal();
-      return;
-    }
-    openCard = node.kind === "bot"
-      ? { kind: "bot", id: node.bot.id }
-      : { kind: "worker", worktreeId: node.worker.worktreeId };
+    const modalKind = MODAL_HOTSPOT_KINDS[node.kind];
+    if (modalKind) { openCard = { kind: modalKind }; renderModal(); return; }
+    openCard = node.kind === "bot" ? { kind: "bot", id: node.bot.id } : { kind: "worker", worktreeId: node.worker.worktreeId };
     renderModal();
   },
   onActorDblClick(node) {
-    if (node.kind === "ownerDesk" || node.kind === "hireDesk" || node.kind === "windowView") {
-      openCard = { kind: node.kind === "hireDesk" ? "hire" : node.kind };
-      renderModal();
-      return;
-    }
+    const modalKind = MODAL_HOTSPOT_KINDS[node.kind];
+    if (modalKind) { openCard = { kind: modalKind }; renderModal(); return; }
     const wid = node.kind === "bot" ? node.bot.worktreeId : node.worker.worktreeId;
     if (wid) void openWorkspace(wid, true);
   },
@@ -282,18 +242,12 @@ function renderTower(bots) {
       <div class="floor-canvas-wrap"><canvas class="floor-canvas" id="dnf_floor_decision"></canvas></div>
     </div>`;
 
-  const windowCity = snapshot.settings?.windowCity || "default";
-  const windowTimeMode = snapshot.settings?.windowTimeMode || "auto";
-
-  specs.push({
-    canvasId: "dnf_floor_decision",
-    kind: "decision",
-    queue: decisionQueue,
-    ownerAvatarMode: snapshot.settings?.ownerAvatarMode || "empty",
-    windowCity,
-    windowTimeMode,
+  const winOpts = {
+    windowCity: snapshot.settings?.windowCity || "default",
+    windowTimeMode: snapshot.settings?.windowTimeMode || "auto",
     lang: getLang(),
-  });
+  };
+  specs.push({ canvasId: "dnf_floor_decision", kind: "decision", queue: decisionQueue, ownerAvatarMode: snapshot.settings?.ownerAvatarMode || "empty", ...winOpts });
 
   // 2) Team Floors + Ground Floor Lounge
   const teamBots = [];
@@ -353,15 +307,8 @@ function renderTower(bots) {
       </div>`;
 
     specs.push({
-      canvasId,
-      kind: "team",
-      floorLabel: `${floorNum}F`,
-      bot: b,
-      visibleWorkers,
-      crossHandoffs: handoffs.filter((h) => h.from === b.id || h.to === b.id),
-      windowCity,
-      windowTimeMode,
-      lang: getLang(),
+      canvasId, kind: "team", floorLabel: `${floorNum}F`, bot: b, visibleWorkers,
+      crossHandoffs: handoffs.filter((h) => h.from === b.id || h.to === b.id), ...winOpts,
     });
   });
 
@@ -388,14 +335,8 @@ function renderTower(bots) {
       </div>`;
 
     specs.push({
-      canvasId,
-      kind: "lounge",
-      activeSolos,
-      idleSolos,
-      crossHandoffs: handoffs.filter((h) => soloIds.has(h.from) || soloIds.has(h.to)),
-      windowCity,
-      windowTimeMode,
-      lang: getLang(),
+      canvasId, kind: "lounge", activeSolos, idleSolos,
+      crossHandoffs: handoffs.filter((h) => soloIds.has(h.from) || soloIds.has(h.to)), ...winOpts,
     });
   }
 
@@ -739,11 +680,7 @@ async function loadAll(force = false) {
     if (snap) {
       snapshot = snap;
       detectNewDecisions(snap);
-      if (snap.settings?.windowCity === "custom") {
-        orcaApi.plugin.request("office.getWindowImage", { force })
-          .then((res) => { if (res?.dataUrl) towerMgr.setWindowImage(res.dataUrl); })
-          .catch(() => {});
-      }
+      window.OfficeWindows?.syncSnapshotWindowImage(orcaApi, snap, towerMgr, force);
     }
     render();
   } catch (err) {
@@ -817,10 +754,14 @@ window.addEventListener("resize", () => {
 
 if (orcaApi?.plugin?.on) {
   orcaApi.plugin.on("office.snapshot", (snap) => {
-    if (snap) { snapshot = snap; detectNewDecisions(snap); render(); }
+    if (!snap) return;
+    snapshot = snap;
+    detectNewDecisions(snap);
+    if (snap.settings?.windowCity !== "custom") towerMgr.setWindowImage("");
+    render();
   });
   orcaApi.plugin.on("office.windowImage", (res) => {
-    if (res?.dataUrl) towerMgr.setWindowImage(res.dataUrl);
+    if (res && typeof res.dataUrl === "string") towerMgr.setWindowImage(res.dataUrl);
   });
 }
 if (orcaApi?.on) {
