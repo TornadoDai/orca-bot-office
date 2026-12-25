@@ -545,7 +545,7 @@ function bindDomClickHandlers(container) {
       render();
       if (orcaApi?.plugin?.request && settingKey) {
         await orcaApi.plugin.request("office.setDashModule", { key: settingKey, value: nextVal }).catch(() => {});
-        if (nextVal && (modKey === "diagnostics" || modKey === "automations")) {
+        if (nextVal && (modKey === "diagnostics" || modKey === "automations" || modKey === "accountQuotas")) {
           void loadAnalytics(true);
         }
       }
@@ -635,6 +635,7 @@ function render() {
       { modules: getMergedDashMods(), category: dashCategory, switchOpen: dashSwitchOpen, relTime }
     );
     bindDomClickHandlers(dashWrap);
+    window.OfficeDashboardUsage?.bindUsageHandlers(dashWrap, { onRerender: () => render() });
   } else if (viewMode === "list") {
     officeWrap.style.display = "none"; dashWrap.style.display = "none"; marketWrap.style.display = "none";
     listWrap.style.display = "block"; legendEl.style.display = "flex";

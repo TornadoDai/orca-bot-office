@@ -221,6 +221,8 @@ export default function activate(orca) {
     const hrBotName = String((await orca.settings?.get?.("hrBotName").catch(() => "")) || "");
     const marketApiUrl = String((await orca.settings?.get?.("marketApiUrl").catch(() => "")) || "");
     const dashModules = {
+      accountQuotas: (await orca.settings?.get?.("dashShowAccountQuotas").catch(() => true)) !== false,
+      tokenOverview: (await orca.settings?.get?.("dashShowTokenDetails").catch(() => true)) !== false,
       tokenDetails: (await orca.settings?.get?.("dashShowTokenDetails").catch(() => true)) !== false,
       branchChats: (await orca.settings?.get?.("dashShowBranchChats").catch(() => true)) !== false,
       automations: (await orca.settings?.get?.("dashShowAutomations").catch(() => true)) !== false,
@@ -403,6 +405,7 @@ export default function activate(orca) {
   });
 
   const ALLOWED_DASH_KEYS = new Set([
+    "dashShowAccountQuotas",
     "dashShowTokenDetails",
     "dashShowBranchChats",
     "dashShowAutomations",

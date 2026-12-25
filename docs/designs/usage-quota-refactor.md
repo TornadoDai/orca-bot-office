@@ -55,7 +55,7 @@
 - 任一本地文件缺失、损坏或超过预期大小时静默忽略并回退至 `agent.listSessions` 统计，绝不影响主流程。
 
 ## 3. 重构后的 UI 架构（`panel/dashboard-usage.js`）
-所有新增与重构的「用量与额度」视图收口在独立文件 `panel/dashboard-usage.js`（纯 SVG + 零 `backdrop-filter` + CSS 变量适配深浅双主题 + 遵循单文件 ≤ 800 行）。
+所有新增与重构的「用量与额度」视图收口在 `panel/dashboard-usage.js`（及配套纯 SVG 图表模块 `panel/dashboard-usage-charts.js` 与样式表 `panel/dashboard-usage.css`，纯 SVG + 零 `backdrop-filter` + CSS 变量适配深浅双主题 + 遵循单文件 ≤ 800 行）。
 
 `usage` 分类下重构为 **4 个可开关模块**（同步更新 `MODULE_GROUPS`、`orca-plugin.json` 设置与 `i18n.js` 中英双语）：
 1. **`accountQuotas`（订阅账号额度总览 + 内联历史曲线，置顶）**：
