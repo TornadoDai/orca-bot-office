@@ -398,7 +398,8 @@
   function drawTokyoSkyline(ctx, rect, pal, period) {
     const { x, y, w, h } = rect;
     const horizonY = y + h * 0.88;
-    const isNight = period === "night" || period === "dusk";
+    const isNight = period === "night";
+    const isDark = isNight || period === "dusk";
 
     // 1) Mount Fuji
     const fjX = x + w * 0.27;
@@ -435,8 +436,8 @@
     const ttW = Math.max(14, w * 0.062);
     const ttH = h * 0.72;
     const ttTop = horizonY - ttH;
-    const towerCol = isNight ? "#fb923c" : "#ef4444";
-    if (isNight) {
+    const towerCol = isDark ? "#fb923c" : "#ef4444";
+    if (isDark) {
       const tg = ctx.createRadialGradient(ttX, ttTop + ttH * 0.42, 2, ttX, ttTop + ttH * 0.42, ttW * 1.9);
       tg.addColorStop(0, "rgba(251, 146, 60, 0.45)");
       tg.addColorStop(1, "rgba(251, 146, 60, 0)");
@@ -451,10 +452,10 @@
     ctx.moveTo(ttX + ttW * 0.5, horizonY);
     ctx.quadraticCurveTo(ttX + ttW * 0.16, horizonY - ttH * 0.48, ttX, ttTop);
     ctx.stroke();
-    ctx.fillStyle = isNight ? "#fef3c7" : "#f8fafc";
+    ctx.fillStyle = isDark ? "#fef3c7" : "#f8fafc";
     ctx.fillRect(ttX - ttW * 0.24, horizonY - ttH * 0.42, ttW * 0.48, 3);
     ctx.fillRect(ttX - ttW * 0.12, horizonY - ttH * 0.68, ttW * 0.24, 2.5);
-    ctx.fillStyle = isNight ? "#0b1224" : pal.nearBldg;
+    ctx.fillStyle = isDark ? "#0b1224" : pal.nearBldg;
     ctx.fillRect(x, horizonY, w, Math.max(0, y + h - horizonY));
   }
 

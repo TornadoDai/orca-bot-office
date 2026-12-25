@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import { fetchBinarySingleHop } from "../worker/orca-http.mjs";
 import {
   createWindowViewController,
@@ -502,4 +505,249 @@ test("createWindowViewController prevents timer leaks on concurrent resetWindowS
   resolveAfterDeactivate();
   await pendingReset;
   assert.equal(activeTimers.size, 0, "No zombie interval after deactivate()");
+});
+
+test("createWindowViewController drops stale slow snapshot responses and ignores late completions after deactivate()", async () => {
+  // 构造：模拟慢速快照 URL A 被新上传图片 B 覆盖，以及停用后迟到请求保护
+  const settings = new Map([
+    ["windowCity", "default"],
+    ["windowTimeMode", "auto"],
+    ["windowCustomUrl", ""],
+    ["windowRefreshSeconds", 60],
+  ]);
+  const storage = new Map();
+  const posted = [];
+  let refreshCalls = 0;
+
+  const readOptions = async () => ({
+    windowCity: settings.get("windowCity"),
+    windowTimeMode: settings.get("windowTimeMode"),
+    windowCustomUrl: settings.get("windowCustomUrl"),
+    windowRefreshSeconds: settings.get("windowRefreshSeconds"),
+  });
+  const orca = {
+    settings: { set: async (k, v) => { settings.set(k, v); } },
+    storage: {
+      get: async (k) => storage.get(k),
+      set: async (k, v) => { storage.set(k, v); },
+      delete: async (k) => { storage.delete(k); },
+    },
+    panels: { post: (channel, payload) => { posted.push({ channel, payload }); } },
+  };
+
+  let resolveSlowA;
+  const imgA = `data:image/png;base64,${TINY_PNG_BYTES.toString("base64")}`;
+  const imgB = `data:image/jpeg;base64,${Buffer.from("ffd8ffe000104a464946", "hex").toString("base64")}`; // 构造：JPEG 样本
+  const ctrl = createWindowViewController({
+    orca,
+    readOptions,
+    scheduleRefresh: () => { refreshCalls += 1; },
+    fetchSnapshot: async () => new Promise((r) => { resolveSlowA = () => r(imgA); }),
+    setIntervalFn: () => 1,
+    clearIntervalFn: () => {},
+  });
+
+  // Start slow live URL A fetch
+  const slowPromise = ctrl.setWindowView({
+    city: "custom",
+    timeMode: "night",
+    customUrl: "https://slow-a.example.com/a.png",
+    forceFetch: true,
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // While slow URL A is in flight, user uploads local image B
+  await ctrl.setWindowView({ city: "custom", timeMode: "night", dataUrl: imgB });
+  assert.equal(posted.at(-1)?.payload?.dataUrl, imgB);
+
+  // Now slow URL A finishes late -> must be dropped without overwriting B or posting
+  const postedBefore = posted.length;
+  const refreshBefore = refreshCalls;
+  resolveSlowA();
+  await slowPromise;
+  assert.equal(posted.length, postedBefore);
+  assert.equal(refreshCalls, refreshBefore);
+  assert.equal((await ctrl.resolveCurrentWindowImage()).dataUrl, imgB);
+
+  // Deactivate while a new live snapshot is in flight -> no post, no scheduleRefresh, no cache backfill
+  let resolveAfterStop;
+  const ctrl2 = createWindowViewController({
+    orca,
+    readOptions,
+    scheduleRefresh: () => { refreshCalls += 1; },
+    fetchSnapshot: async () => new Promise((r) => { resolveAfterStop = () => r(imgA); }),
+    setIntervalFn: () => 1,
+    clearIntervalFn: () => {},
+  });
+  const postedBeforeStop = posted.length;
+  const refreshBeforeStop = refreshCalls;
+  const inFlight = ctrl2.setWindowView({
+    city: "custom",
+    timeMode: "dusk",
+    customUrl: "https://slow-stop.example.com/live.png",
+    forceFetch: true,
+  });
+  await new Promise((r) => setImmediate(r));
+  ctrl2.deactivate();
+  resolveAfterStop();
+  await inFlight;
+  assert.equal(posted.length, postedBeforeStop);
+  assert.equal(refreshCalls, refreshBeforeStop);
+});
+
+function createMinimalModalDom() {
+  // 构造：最小 DOM 仿真环境，用于验证弹窗关闭/切换后的迟到异步回调保护
+  const byId = new Map();
+  const elements = [];
+  const doc = { activeElement: null };
+  const makeEl = (tag, attrs = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      attrs: { ...attrs },
+      value: attrs.value || "",
+      disabled: false,
+      listeners: new Map(),
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      addEventListener(ev, fn) { (this.listeners.get(ev) || this.listeners.set(ev, []).get(ev)).push(fn); },
+      dispatch(ev, payload = {}) { for (const fn of this.listeners.get(ev) || []) fn({ target: this, ...payload }); },
+      focus() { doc.activeElement = this; },
+      classList: { toggle() {} },
+    };
+    if (attrs.id) byId.set(attrs.id, el);
+    elements.push(el);
+    return el;
+  };
+  let rawHtml = "";
+  const parseHtml = (html) => {
+    byId.clear();
+    elements.length = 0;
+    const tagRe = /<(div|button|input|select|textarea)\b([^>]*)>/gi;
+    for (let m; (m = tagRe.exec(html));) {
+      const attrs = {};
+      for (let a, attrRe = /([a-z0-9-]+)="([^"]*)"/gi; (a = attrRe.exec(m[2]));) attrs[a[1]] = a[2];
+      makeEl(m[1], attrs);
+    }
+  };
+  const modalRoot = {
+    get innerHTML() { return rawHtml; },
+    set innerHTML(val) { rawHtml = String(val || ""); parseHtml(rawHtml); },
+    querySelector(sel) {
+      const m = sel.match(/^\[([a-z0-9-]+)="([^"]*)"\]$/i);
+      return m ? elements.find((el) => el.getAttribute(m[1]) === m[2]) || null : null;
+    },
+    querySelectorAll(sel) {
+      const m = sel.match(/^\[([a-z0-9-]+)\]$/i);
+      return m ? elements.filter((el) => el.getAttribute(m[1]) !== null) : [];
+    },
+  };
+  doc.getElementById = (id) => (id === "modalRoot" ? modalRoot : byId.get(id) || null);
+  return { doc, modalRoot };
+}
+
+test("late window-view save and Image.onload callbacks never overwrite a subsequently opened hire modal or clear its draft/focus", async () => {
+  const { doc, modalRoot } = createMinimalModalDom();
+  const createdImages = [];
+  class FakeImage {
+    constructor() { this.onload = null; this.onerror = null; this._src = ""; createdImages.push(this); }
+    set src(v) { this._src = v; }
+    get src() { return this._src; }
+  }
+  const sandbox = {
+    document: doc,
+    Image: FakeImage,
+    window: {
+      OfficeWindows: {
+        CITY_PRESETS: [{ id: "default", icon: "🌆", zh: "默认都市", en: "Classic City" }, { id: "custom", icon: "📷", zh: "自定义", en: "Custom" }],
+        TIME_MODES: [{ id: "auto", icon: "🕒", zh: "跟随时间", en: "Auto" }],
+        resolveTimePeriod: () => "night",
+        cityMeta: (id) => ({ id, icon: "📷", zh: id, en: id }),
+        timeMeta: (id) => ({ id, icon: "🌃", zh: id, en: id }),
+        renderPreviewDataUrl: () => "data:image/png;base64,AAAA",
+      },
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(path.resolve("panel/i18n.js"), "utf8"), sandbox);
+  vm.runInNewContext(fs.readFileSync(path.resolve("panel/office-modals.js"), "utf8"), sandbox);
+
+  const tr = sandbox.window.OFFICE_I18N.zh;
+  const snap = { settings: { windowCity: "default", windowTimeMode: "auto" }, bots: [{ id: "b1", name: "HR Bot" }] };
+  const validPngDataUrl = `data:image/png;base64,${TINY_PNG_BYTES.toString("base64")}`;
+  const closeModal = () => { modalRoot.innerHTML = ""; };
+
+  // Case A: slow saveWindowView resolves AFTER user closed windowView and opened hire modal with draft + focus
+  let resolveSaveA;
+  sandbox.window.OfficeModals.renderWindowViewModal({
+    snapshot: snap, windowImg: null, tr, showToast: () => {}, onClose: closeModal,
+    saveWindowView: () => new Promise((r) => { resolveSaveA = () => r({ ok: true, dataUrl: validPngDataUrl }); }),
+  });
+  doc.getElementById("winUrlInput").value = "https://slow.example.com/live.png";
+  doc.getElementById("winApplyUrlBtn").dispatch("click");
+
+  modalRoot.innerHTML = "";
+  sandbox.window.OfficeModals.renderHireModal({ snapshot: snap, tr, hireBot: async () => {}, showToast: () => {}, onClose: closeModal });
+  const hireNameEl = doc.getElementById("hireNameInput");
+  hireNameEl.value = "Release Guard Draft";
+  hireNameEl.focus();
+
+  resolveSaveA();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(modalRoot.querySelector('[data-modal-kind="hire"]'), "Hire modal must remain open");
+  assert.equal(modalRoot.querySelector('[data-modal-kind="windowView"]'), null);
+  assert.equal(doc.getElementById("hireNameInput").value, "Release Guard Draft");
+  assert.equal(doc.activeElement, hireNameEl);
+
+  // Case B: saveWindowView resolved while windowView was open, then user switched to Hire modal BEFORE Image.onload fired
+  modalRoot.innerHTML = "";
+  createdImages.length = 0;
+  sandbox.window.OfficeModals.renderWindowViewModal({
+    snapshot: snap, windowImg: null, tr, showToast: () => {}, onClose: closeModal,
+    saveWindowView: async () => ({ ok: true, dataUrl: validPngDataUrl }),
+  });
+  doc.getElementById("winUrlInput").value = "https://slow-decode.example.com/live.png";
+  doc.getElementById("winApplyUrlBtn").dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(createdImages.length, 1);
+
+  doc.getElementById("icCloseBtn").dispatch("click");
+  sandbox.window.OfficeModals.renderHireModal({ snapshot: snap, tr, hireBot: async () => {}, showToast: () => {}, onClose: closeModal });
+  const hireNameEl2 = doc.getElementById("hireNameInput");
+  hireNameEl2.value = "QA Lead Draft";
+  hireNameEl2.focus();
+
+  createdImages[0].onload();
+  assert.ok(modalRoot.querySelector('[data-modal-kind="hire"]'), "Hire modal must survive late Image.onload");
+  assert.equal(modalRoot.querySelector('[data-modal-kind="windowView"]'), null);
+  assert.equal(doc.getElementById("hireNameInput").value, "QA Lead Draft");
+  assert.equal(doc.activeElement, hireNameEl2);
+});
+
+test("Tokyo Mount Fuji renders distinct dusk palette instead of falling into night branch", () => {
+  const sandbox = { window: {} };
+  vm.runInNewContext(fs.readFileSync(path.resolve("panel/office-landmarks.js"), "utf8"), sandbox);
+  const recordFills = (period) => {
+    const fills = [];
+    const ctx = {
+      _fill: "",
+      set fillStyle(v) { this._fill = v; },
+      get fillStyle() { return this._fill; },
+      fillRect() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      closePath() {},
+      fill() { fills.push(this._fill); },
+      stroke() {},
+      createRadialGradient() { return { addColorStop() {} }; },
+    };
+    const pal = { farBldg: "#444", nearBldg: "#222", litChance: 0, winLit: "#fff", winAlt: "#eee" };
+    sandbox.window.OfficeWindowLandmarks.drawCitySkyline("tokyo", ctx, { x: 0, y: 0, w: 400, h: 100 }, pal, period);
+    return fills;
+  };
+  const duskFills = recordFills("dusk");
+  const nightFills = recordFills("night");
+  assert.equal(duskFills[0], "#5d5a82");
+  assert.equal(duskFills[1], "#fde2cf");
+  assert.equal(nightFills[0], "#24355a");
+  assert.equal(nightFills[1], "#cbd5e1");
 });

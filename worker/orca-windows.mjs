@@ -289,6 +289,7 @@ export function createWindowViewController({
 }) {
   let snapshotTimer = null;
   let timerGen = 0;
+  let imageSeq = 0;
   let deactivated = false;
   let cachedWindowImage = { url: "", dataUrl: "", fetchedAt: 0, error: "" };
 
@@ -303,8 +304,10 @@ export function createWindowViewController({
     cachedWindowImage = { url: "", dataUrl: "", fetchedAt: 0, error: "" };
   }
 
-  async function resolveCurrentWindowImage({ force = false } = {}) {
+  async function resolveCurrentWindowImage({ force = false, seq = imageSeq } = {}) {
+    if (deactivated || seq !== imageSeq) return { dataUrl: "", source: "stale", error: "", stale: true };
     const opts = await readOptions();
+    if (deactivated || seq !== imageSeq) return { dataUrl: "", source: "stale", error: "", stale: true };
     if (opts.windowCity !== "custom") {
       clearCachedImage();
       return { dataUrl: "", source: "preset", error: "" };
@@ -329,9 +332,11 @@ export function createWindowViewController({
       }
       try {
         const dataUrl = await fetchSnapshot(opts.windowCustomUrl);
+        if (deactivated || seq !== imageSeq) return { dataUrl: "", source: "stale", error: "", stale: true };
         cachedWindowImage = { url: opts.windowCustomUrl, dataUrl, fetchedAt: Date.now(), error: "" };
         return { dataUrl, source: "liveUrl", fetchedAt: cachedWindowImage.fetchedAt, error: "" };
       } catch (err) {
+        if (deactivated || seq !== imageSeq) return { dataUrl: "", source: "stale", error: "", stale: true };
         const msg = err?.message || String(err);
         cachedWindowImage = { ...cachedWindowImage, url: opts.windowCustomUrl, error: msg };
         return {
@@ -343,6 +348,7 @@ export function createWindowViewController({
       }
     }
     const stored = await orca.storage?.get?.("windowCustomDataUrl").catch(() => null);
+    if (deactivated || seq !== imageSeq) return { dataUrl: "", source: "stale", error: "", stale: true };
     if (typeof stored === "string" && stored) {
       try {
         validateWindowDataUrl(stored);
@@ -371,8 +377,9 @@ export function createWindowViewController({
         clearSnapshotTimer();
         return;
       }
-      const res = await resolveCurrentWindowImage({ force: true }).catch(() => null);
-      if (deactivated || gen !== timerGen) return;
+      const seq = imageSeq;
+      const res = await resolveCurrentWindowImage({ force: true, seq }).catch(() => null);
+      if (deactivated || gen !== timerGen || seq !== imageSeq || res?.stale) return;
       if (res && typeof res.dataUrl === "string") {
         orca.panels?.post?.("office.windowImage", res);
       }
@@ -380,6 +387,7 @@ export function createWindowViewController({
   }
 
   async function setWindowView(input = {}) {
+    if (deactivated) return { ok: false, deactivated: true };
     const city = VALID_WINDOW_CITIES.has(input.city) ? input.city : "default";
     const timeMode = VALID_WINDOW_TIME_MODES.has(input.timeMode) ? input.timeMode : "auto";
 
@@ -398,8 +406,10 @@ export function createWindowViewController({
       validatedDataUrl = input.dataUrl;
     }
 
+    const seq = ++imageSeq;
     await orca.settings?.set?.("windowCity", city);
     await orca.settings?.set?.("windowTimeMode", timeMode);
+    if (deactivated) return { ok: false, deactivated: true };
 
     if (input.refreshSeconds !== undefined) {
       const sec = Math.max(30, Math.min(600, Math.round(Number(input.refreshSeconds) || 60)));
@@ -424,14 +434,19 @@ export function createWindowViewController({
     if (city !== "custom") {
       clearCachedImage();
     }
+    if (deactivated) return { ok: false, deactivated: true };
 
     await resetWindowSnapshotTimer();
+    if (deactivated || seq !== imageSeq) return { ok: !deactivated, city, timeMode, stale: seq !== imageSeq };
 
     let imgRes = { dataUrl: "", source: "preset", error: "" };
     if (city === "custom") {
       imgRes = input.clearImage
         ? { dataUrl: "", source: "none", error: "" }
-        : await resolveCurrentWindowImage({ force: Boolean(input.forceFetch) });
+        : await resolveCurrentWindowImage({ force: Boolean(input.forceFetch), seq });
+    }
+    if (deactivated || seq !== imageSeq || imgRes?.stale) {
+      return { ok: !deactivated, city, timeMode, stale: seq !== imageSeq };
     }
     orca.panels?.post?.("office.windowImage", imgRes);
 
@@ -442,6 +457,7 @@ export function createWindowViewController({
   function deactivate() {
     deactivated = true;
     timerGen += 1;
+    imageSeq += 1;
     clearSnapshotTimer();
     clearCachedImage();
   }

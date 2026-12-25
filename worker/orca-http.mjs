@@ -157,29 +157,32 @@ function sendTunneledHttpsRequest(socket, target, targetPort, options, done) {
   reqHeaders.Host = target.host;
   reqHeaders.Connection = "close";
 
-  const state = { tlsSocket: null, innerReq: null };
+  const state = { tlsSocket: null, innerReq: null, agent: null };
+  const tunnelAgent = new https.Agent({ keepAlive: false });
+  tunnelAgent.createConnection = (connectOpts) => {
+    const tlsOpts = {
+      ...connectOpts,
+      socket,
+      host: target.hostname,
+      rejectUnauthorized: options.rejectUnauthorized ?? true,
+    };
+    if (options.ca) tlsOpts.ca = options.ca;
+    if (net.isIP(target.hostname)) delete tlsOpts.servername;
+    else tlsOpts.servername = target.hostname;
+    const tlsSocket = tls.connect(tlsOpts);
+    state.tlsSocket = tlsSocket;
+    return tlsSocket;
+  };
+  state.agent = tunnelAgent;
+
   const reqOpts = {
     hostname: target.hostname,
     port: targetPort,
     path: `${target.pathname}${target.search}`,
     method,
     headers: reqHeaders,
-    agent: false,
+    agent: tunnelAgent,
     rejectUnauthorized: options.rejectUnauthorized ?? true,
-    createConnection: (connectOpts) => {
-      const tlsOpts = {
-        ...connectOpts,
-        socket,
-        host: target.hostname,
-        rejectUnauthorized: options.rejectUnauthorized ?? true,
-      };
-      if (options.ca) tlsOpts.ca = options.ca;
-      if (net.isIP(target.hostname)) delete tlsOpts.servername;
-      else tlsOpts.servername = target.hostname;
-      const tlsSocket = tls.connect(tlsOpts);
-      state.tlsSocket = tlsSocket;
-      return tlsSocket;
-    },
   };
   if (options.ca) reqOpts.ca = options.ca;
 
@@ -211,6 +214,7 @@ function requestViaHttpConnect(target, proxy, options, timeoutMs) {
       clearTimeout(timer);
       try { tunneled?.tlsSocket?.destroy(); } catch {}
       try { tunnelSocket?.destroy(); } catch {}
+      try { tunneled?.agent?.destroy(); } catch {}
       if (err) {
         try { tunneled?.innerReq?.destroy(); } catch {}
         reject(err);
