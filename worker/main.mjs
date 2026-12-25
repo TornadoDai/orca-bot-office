@@ -15,9 +15,15 @@ import {
   locateOrcaBinary,
   runOrcaJson,
 } from "./orca-data.mjs";
+import {
+  createWindowViewController,
+  VALID_WINDOW_CITIES,
+  VALID_WINDOW_TIME_MODES,
+} from "./orca-windows.mjs";
 
 let pollTimer = null;
 let debounceTimer = null;
+let activeWindowCtrl = null;
 
 function copyTextToSystemClipboard(text) {
   const val = String(text ?? "");
@@ -218,6 +224,15 @@ export default function activate(orca) {
     const language = String((await orca.settings?.get?.("language").catch(() => "auto")) || "auto");
     const ownerAvatarMode = String((await orca.settings?.get?.("ownerAvatarMode").catch(() => "empty")) || "empty");
     const ownerAvatarPath = String((await orca.settings?.get?.("ownerAvatarPath").catch(() => "")) || "");
+    const rawWindowCity = String((await orca.settings?.get?.("windowCity").catch(() => "default")) || "default");
+    const windowCity = VALID_WINDOW_CITIES.has(rawWindowCity) ? rawWindowCity : "default";
+    const rawWindowTime = String((await orca.settings?.get?.("windowTimeMode").catch(() => "auto")) || "auto");
+    const windowTimeMode = VALID_WINDOW_TIME_MODES.has(rawWindowTime) ? rawWindowTime : "auto";
+    const windowCustomUrl = String((await orca.settings?.get?.("windowCustomUrl").catch(() => "")) || "").trim();
+    const windowRefreshSeconds = Math.max(
+      30,
+      Math.min(600, Number((await orca.settings?.get?.("windowRefreshSeconds").catch(() => 60)) || 60))
+    );
     const hrBotName = String((await orca.settings?.get?.("hrBotName").catch(() => "")) || "");
     const marketApiUrl = String((await orca.settings?.get?.("marketApiUrl").catch(() => "")) || "");
     const dashModules = {
@@ -235,6 +250,10 @@ export default function activate(orca) {
       language,
       ownerAvatarMode,
       ownerAvatarPath,
+      windowCity,
+      windowTimeMode,
+      windowCustomUrl,
+      windowRefreshSeconds,
       hrBotName,
       marketApiUrl,
       dashModules,
@@ -279,6 +298,10 @@ export default function activate(orca) {
           hideStaleIdleHours: opts.hideStaleIdleHours,
           language: opts.language,
           ownerAvatarMode: opts.ownerAvatarMode,
+          windowCity: opts.windowCity,
+          windowTimeMode: opts.windowTimeMode,
+          windowCustomUrl: opts.windowCustomUrl,
+          windowRefreshSeconds: opts.windowRefreshSeconds,
           hrBotName: opts.hrBotName,
           marketApiUrl: opts.marketApiUrl,
           dashModules: opts.dashModules,
@@ -365,6 +388,18 @@ export default function activate(orca) {
     }
     scheduleRefresh(150, true);
     return { ok: true, mode };
+  });
+
+  const windowCtrl = createWindowViewController({ orca, readOptions, scheduleRefresh });
+  activeWindowCtrl?.deactivate();
+  activeWindowCtrl = windowCtrl;
+
+  orca.panels.handle("office.getWindowImage", async (input = {}) => {
+    return await windowCtrl.resolveCurrentWindowImage({ force: Boolean(input.force) });
+  });
+
+  orca.panels.handle("office.setWindowView", async (input = {}) => {
+    return await windowCtrl.setWindowView(input);
   });
 
   orca.panels.handle("office.hireBot", async (input = {}) => {
@@ -587,16 +622,20 @@ export default function activate(orca) {
 
   orca.settings?.onDidChange?.(() => {
     void resetPollTimer();
+    void windowCtrl.resetWindowSnapshotTimer();
     scheduleRefresh(200, true);
   });
 
   void refresh(true, { forceItems: true });
   void resetPollTimer();
+  void windowCtrl.resetWindowSnapshotTimer();
 }
 
 export function deactivate() {
   if (pollTimer) clearInterval(pollTimer);
   if (debounceTimer) clearTimeout(debounceTimer);
+  activeWindowCtrl?.deactivate();
   pollTimer = null;
   debounceTimer = null;
+  activeWindowCtrl = null;
 }

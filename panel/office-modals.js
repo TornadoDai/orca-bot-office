@@ -8,6 +8,8 @@
     return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  let modalSeq = 0;
+
   const TEMPLATES = [
     { id: "", zh: "自定义岗位", en: "Custom Role" },
     { id: "pr-review", zh: "代码审查", en: "PR Review" },
@@ -70,6 +72,14 @@
     const { snapshot, tr, hireBot, showToast, onOpenMarket, prefill, onClose } = ctx;
     const root = document.getElementById("modalRoot");
     if (root?.querySelector('[data-modal-kind="hire"]')) return;
+    const instanceId = String(++modalSeq);
+    let closed = false;
+    const handleClose = () => { if (!closed) { closed = true; onClose(); } };
+    const isAlive = () => {
+      if (closed) return false;
+      const el = root.querySelector('[data-modal-kind="hire"]');
+      return Boolean(el && el.getAttribute("data-modal-instance") === instanceId);
+    };
     const bots = snapshot?.bots || [];
     const pf = prefill || {};
     const defaultBot = detectDefaultCreatorBot(bots, snapshot?.settings?.hrBotName || "");
@@ -96,7 +106,7 @@
 
     root.innerHTML = `
       <div class="card-backdrop" id="cardBackdrop">
-        <div class="inspector-card om-card" data-modal-kind="hire">
+        <div class="inspector-card om-card" data-modal-kind="hire" data-modal-instance="${instanceId}">
           <div class="ic-head">
             <div class="ic-av om-av">🧑‍💼</div>
             <div class="ic-title-wrap">
@@ -180,10 +190,10 @@
     if (selectedTpl) {
       root.querySelectorAll("[data-tpl]").forEach((b) => b.classList.toggle("active", (b.getAttribute("data-tpl") || "") === selectedTpl));
     }
-    document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") onClose(); });
-    document.getElementById("icCloseBtn")?.addEventListener("click", onClose);
-    document.getElementById("icDismissBtn")?.addEventListener("click", onClose);
-    document.getElementById("hireOpenMarketBtn")?.addEventListener("click", () => { onClose(); onOpenMarket?.(); });
+    document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") handleClose(); });
+    document.getElementById("icCloseBtn")?.addEventListener("click", handleClose);
+    document.getElementById("icDismissBtn")?.addEventListener("click", handleClose);
+    document.getElementById("hireOpenMarketBtn")?.addEventListener("click", () => { handleClose(); onOpenMarket?.(); });
 
     root.querySelectorAll("[data-tpl]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -235,9 +245,10 @@
       try {
         await hireBot({ hrBotName, hrWorktreeId, mode, ...f, lang });
         showToast(tr.hireSentToast(hrBotName, mode === "offer"), false);
-        onClose();
+        if (isAlive()) handleClose();
       } catch (err) {
         showToast(tr.decSendFail(err?.message || err), true);
+        if (!isAlive()) return;
         if (offerBtn) offerBtn.disabled = false;
         if (discBtn) discBtn.disabled = false;
       }
@@ -260,11 +271,21 @@
     const { snapshot, avatars, tr, saveOwnerAvatar, showToast, onClose } = ctx;
     const root = document.getElementById("modalRoot");
     if (root?.querySelector('[data-modal-kind="ownerDesk"]')) return;
+    const instanceId = String(++modalSeq);
+    let closed = false;
+    let actionSeq = 0;
+    const handleClose = () => { if (!closed) { closed = true; onClose(); } };
+    const isAlive = () => {
+      if (closed) return false;
+      const el = root.querySelector('[data-modal-kind="ownerDesk"]');
+      return Boolean(el && el.getAttribute("data-modal-instance") === instanceId);
+    };
     const lang = tr.title === "AI 总部大楼" ? "zh" : "en";
     let currentMode = snapshot?.settings?.ownerAvatarMode || "empty";
     let previewUrl = avatars?.__owner__ || "";
 
-    const drawCard = () => {
+    const drawCard = (initial = false) => {
+      if (!initial && !isAlive()) return;
       const presets = window.OfficePresets ? window.OfficePresets.PRESET_LIST : [];
       const headPreview = currentMode === "custom" && previewUrl
         ? `<img src="${previewUrl}" alt="" />`
@@ -272,7 +293,7 @@
 
       root.innerHTML = `
         <div class="card-backdrop" id="cardBackdrop">
-          <div class="inspector-card om-card om-wide" data-modal-kind="ownerDesk">
+          <div class="inspector-card om-card om-wide" data-modal-kind="ownerDesk" data-modal-instance="${instanceId}">
             <div class="ic-head">
               <div class="ic-av om-av">${headPreview}</div>
               <div class="ic-title-wrap">
@@ -309,9 +330,9 @@
           </div>
         </div>`;
 
-      document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") onClose(); });
-      document.getElementById("icCloseBtn")?.addEventListener("click", onClose);
-      document.getElementById("icDismissBtn")?.addEventListener("click", onClose);
+      document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") handleClose(); });
+      document.getElementById("icCloseBtn")?.addEventListener("click", handleClose);
+      document.getElementById("icDismissBtn")?.addEventListener("click", handleClose);
 
       root.querySelectorAll("[data-owner-mode]").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -320,13 +341,19 @@
             document.getElementById("ownerImgFile")?.click();
             return;
           }
+          const seq = ++actionSeq;
+          const prevMode = currentMode;
           currentMode = nextMode;
           try {
-            await saveOwnerAvatar({ mode: currentMode });
+            await saveOwnerAvatar({ mode: nextMode });
+            if (!isAlive() || seq !== actionSeq) return;
             showToast(tr.ownerSavedToast, false);
             drawCard();
           } catch (err) {
+            if (!isAlive() || seq !== actionSeq) return;
+            currentMode = prevMode;
             showToast(tr.decSendFail(err?.message || err), true);
+            drawCard();
           }
         });
       });
@@ -338,33 +365,372 @@
       document.getElementById("ownerImgFile")?.addEventListener("change", async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        const seq = ++actionSeq;
         try {
           const dataUrl = await compressImageToDataUrl(file);
+          if (!isAlive() || seq !== actionSeq) return;
+          await saveOwnerAvatar({ mode: "custom", dataUrl });
+          if (!isAlive() || seq !== actionSeq) return;
           previewUrl = dataUrl;
           currentMode = "custom";
-          await saveOwnerAvatar({ mode: "custom", dataUrl });
           showToast(tr.ownerSavedToast, false);
           drawCard();
         } catch (err) {
+          if (!isAlive() || seq !== actionSeq) return;
           showToast(tr.decSendFail(err?.message || err), true);
         }
       });
 
       document.getElementById("ownerClearImgBtn")?.addEventListener("click", async () => {
-        previewUrl = "";
-        currentMode = "empty";
+        const seq = ++actionSeq;
         try {
           await saveOwnerAvatar({ mode: "empty", clearImage: true });
+          if (!isAlive() || seq !== actionSeq) return;
+          previewUrl = "";
+          currentMode = "empty";
           showToast(tr.ownerSavedToast, false);
           drawCard();
         } catch (err) {
+          if (!isAlive() || seq !== actionSeq) return;
           showToast(tr.decSendFail(err?.message || err), true);
         }
       });
     };
 
-    drawCard();
+    drawCard(true);
   }
 
-  window.OfficeModals = { renderHireModal, renderOwnerAvatarModal };
+  const ALLOWED_WINDOW_MIMES = new Set([
+    "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif",
+  ]);
+  const MAX_WINDOW_UPLOAD_FILE_BYTES = 15 * 1024 * 1024;
+  const MAX_WINDOW_DATA_URL_LEN = 310_000;
+
+  function compressWindowImageToDataUrl(file, tr) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.size) {
+        reject(new Error(tr?.winInvalidFile || "Invalid image file"));
+        return;
+      }
+      if (file.size > MAX_WINDOW_UPLOAD_FILE_BYTES) {
+        reject(new Error(tr?.winFileTooLarge || "Image file is too large"));
+        return;
+      }
+      const mime = String(file.type || "").toLowerCase();
+      const name = String(file.name || "").toLowerCase();
+      if ((mime && !ALLOWED_WINDOW_MIMES.has(mime)) || /\.svgz?$/i.test(name)) {
+        reject(new Error(tr?.winInvalidFile || "Only raster image files are supported"));
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error(tr?.winInvalidFile || "Failed to read file"));
+      reader.onload = () => {
+        const resultStr = String(reader.result || "");
+        if (/^data:image\/svg\+xml/i.test(resultStr)) {
+          reject(new Error(tr?.winInvalidFile || "SVG images are not supported"));
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => reject(new Error(tr?.winInvalidFile || "Invalid image file"));
+        img.onload = () => {
+          if (!img.naturalWidth || !img.naturalHeight) {
+            reject(new Error(tr?.winInvalidFile || "Invalid image dimensions"));
+            return;
+          }
+          const maxW = 768;
+          const maxH = 360;
+          const scale = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight);
+          const cw = Math.max(120, Math.round(img.naturalWidth * scale));
+          const ch = Math.max(60, Math.round(img.naturalHeight * scale));
+          const c = document.createElement("canvas");
+          c.width = cw;
+          c.height = ch;
+          const ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0, cw, ch);
+          for (const q of [0.82, 0.68, 0.55]) {
+            const out = c.toDataURL("image/jpeg", q);
+            if (out.length <= MAX_WINDOW_DATA_URL_LEN) {
+              resolve(out);
+              return;
+            }
+          }
+          reject(new Error(tr?.winFileTooLarge || "Compressed image exceeds storage limit"));
+        };
+        img.src = resultStr;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderWindowViewModal(ctx) {
+    const { snapshot, windowImg, tr, saveWindowView, showToast, onClose } = ctx;
+    const root = document.getElementById("modalRoot");
+    if (root?.querySelector('[data-modal-kind="windowView"]')) return;
+    const lang = tr.title === "AI 总部大楼" ? "zh" : "en";
+    const ow = window.OfficeWindows;
+    if (!ow) return;
+
+    const instanceId = String(++modalSeq);
+    let closed = false;
+    let actionSeq = 0;
+    const handleClose = () => { if (!closed) { closed = true; onClose(); } };
+    const isAlive = () => {
+      if (closed) return false;
+      const el = root.querySelector('[data-modal-kind="windowView"]');
+      return Boolean(el && el.getAttribute("data-modal-instance") === instanceId);
+    };
+
+    let currentCity = snapshot?.settings?.windowCity || "default";
+    let currentTime = snapshot?.settings?.windowTimeMode || "auto";
+    let currentUrl = snapshot?.settings?.windowCustomUrl || "";
+    let draftUrl = currentUrl;
+    let currentRefresh = Math.max(30, Math.min(600, Math.round(Number(snapshot?.settings?.windowRefreshSeconds || 60))));
+    let currentImg = windowImg || null;
+    let statusHint = "";
+    const errText = (err) => (tr.winSaveFail ? tr.winSaveFail(err) : tr.decSendFail(err));
+
+    const loadPreviewImg = (dataUrl, seq, onDone) => {
+      if (!isAlive() || seq !== actionSeq) return;
+      if (!dataUrl) {
+        currentImg = null;
+        onDone();
+        return;
+      }
+      const im = new Image();
+      im.onload = () => {
+        if (!isAlive() || seq !== actionSeq) return;
+        currentImg = im;
+        onDone();
+      };
+      im.onerror = () => {
+        if (!isAlive() || seq !== actionSeq) return;
+        currentImg = null;
+        onDone();
+      };
+      im.src = dataUrl;
+    };
+
+    const drawCard = (initial = false) => {
+      if (!initial && !isAlive()) return;
+      const previewUrl = ow.renderPreviewDataUrl(currentCity, currentTime, currentImg, 360, 108);
+      const resolvedPeriod = ow.resolveTimePeriod(currentTime);
+      const resolvedTm = ow.timeMeta(resolvedPeriod);
+      const refreshOpts = [...new Set([30, 60, 120, 300, currentRefresh])].sort((a, b) => a - b);
+
+      root.innerHTML = `
+        <div class="card-backdrop" id="cardBackdrop">
+          <div class="inspector-card om-card om-wide" data-modal-kind="windowView" data-modal-instance="${instanceId}">
+            <div class="ic-head">
+              <div class="ic-av om-av">🌇</div>
+              <div class="ic-title-wrap">
+                <div class="ic-name">${esc(tr.winModalTitle)}</div>
+                <div class="ic-meta"><span class="ic-pill">${esc(tr.winModalSub)}</span></div>
+              </div>
+              <button class="ic-close" id="icCloseBtn">×</button>
+            </div>
+
+            <div class="om-win-preview-wrap">
+              <img class="om-win-preview-img" src="${esc(previewUrl)}" alt="" />
+              <span class="om-win-preview-badge">${esc(ow.cityMeta(currentCity).icon)} ${esc(ow.cityMeta(currentCity)[lang])} · ${esc(resolvedTm.icon)} ${esc(resolvedTm[lang])}</span>
+            </div>
+
+            <div class="om-form">
+              <div class="om-field">
+                <label class="om-lbl">${esc(tr.winCityLbl)}</label>
+                <div class="om-win-grid">
+                  ${ow.CITY_PRESETS.map((c) => `
+                    <button type="button" class="om-preset-card om-win-city ${currentCity === c.id ? "active" : ""}" data-win-city="${esc(c.id)}">
+                      <span class="om-win-ico">${esc(c.icon)}</span>
+                      <span class="om-p-lbl">${esc(c[lang])}</span>
+                    </button>`).join("")}
+                </div>
+              </div>
+
+              <div class="om-field">
+                <label class="om-lbl">${esc(tr.winTimeLbl)}</label>
+                <div class="om-chips">
+                  ${ow.TIME_MODES.map((m) => `
+                    <button type="button" class="om-chip ${currentTime === m.id ? "active" : ""}" data-win-time="${esc(m.id)}">${esc(m.icon)} ${esc(m[lang])}</button>`).join("")}
+                </div>
+              </div>
+
+              <div class="om-win-custom-box">
+                <div class="om-lbl">${esc(tr.winCustomTitle)}</div>
+                <div class="om-win-url-row">
+                  <input class="om-input" id="winUrlInput" type="url" value="${esc(draftUrl)}" placeholder="${esc(tr.winUrlPh)}" />
+                  <select class="om-input om-win-sec" id="winRefreshSel" title="${esc(tr.winRefreshLbl)}">
+                    ${refreshOpts.map((s) => `<option value="${s}" ${currentRefresh === s ? "selected" : ""}>${s}s</option>`).join("")}
+                  </select>
+                  <button type="button" class="ic-btn om-primary" id="winApplyUrlBtn">${esc(tr.winApplyUrl)}</button>
+                </div>
+                <div class="om-win-upload-row">
+                  <input type="file" id="winImgFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" style="display:none" />
+                  <button type="button" class="ic-btn" id="winPickImgBtn">📁 ${esc(tr.winPickImg)}</button>
+                  ${(currentUrl || currentImg) ? `<button type="button" class="ic-btn secondary" id="winClearImgBtn">${esc(tr.winClearImg)}</button>` : ""}
+                  <span class="om-hint">${esc(statusHint || tr.winCustomHint)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="ic-actions">
+              <button type="button" class="ic-btn secondary" id="icDismissBtn">${esc(tr.btnClose)}</button>
+            </div>
+          </div>
+        </div>`;
+
+      document.getElementById("cardBackdrop")?.addEventListener("click", (e) => { if (e.target.id === "cardBackdrop") handleClose(); });
+      document.getElementById("icCloseBtn")?.addEventListener("click", handleClose);
+      document.getElementById("icDismissBtn")?.addEventListener("click", handleClose);
+      document.getElementById("winUrlInput")?.addEventListener("input", (e) => { draftUrl = e.target.value; });
+
+      root.querySelectorAll("[data-win-city]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const seq = ++actionSeq;
+          const prevCity = currentCity;
+          const nextCity = btn.getAttribute("data-win-city") || "default";
+          currentCity = nextCity;
+          statusHint = "";
+          try {
+            const res = await saveWindowView({ city: nextCity, timeMode: currentTime });
+            if (!isAlive() || seq !== actionSeq) return;
+            if (nextCity === "custom" && res?.error) {
+              statusHint = `⚠ ${res.error}`;
+              showToast(errText(res.error), true);
+            } else {
+              showToast(tr.winSavedToast, false);
+            }
+            if (nextCity === "custom") {
+              loadPreviewImg(res?.dataUrl || "", seq, drawCard);
+            } else {
+              currentImg = null;
+              drawCard();
+            }
+          } catch (err) {
+            if (!isAlive() || seq !== actionSeq) return;
+            currentCity = prevCity;
+            statusHint = `⚠ ${err?.message || err}`;
+            showToast(errText(err?.message || err), true);
+            drawCard();
+          }
+        });
+      });
+
+      root.querySelectorAll("[data-win-time]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const seq = ++actionSeq;
+          const prevTime = currentTime;
+          const nextTime = btn.getAttribute("data-win-time") || "auto";
+          currentTime = nextTime;
+          try {
+            await saveWindowView({ city: currentCity, timeMode: nextTime });
+            if (!isAlive() || seq !== actionSeq) return;
+            showToast(tr.winSavedToast, false);
+            drawCard();
+          } catch (err) {
+            if (!isAlive() || seq !== actionSeq) return;
+            currentTime = prevTime;
+            statusHint = `⚠ ${err?.message || err}`;
+            showToast(errText(err?.message || err), true);
+            drawCard();
+          }
+        });
+      });
+
+      document.getElementById("winApplyUrlBtn")?.addEventListener("click", async () => {
+        const urlVal = String(document.getElementById("winUrlInput")?.value || "").trim();
+        const secVal = Number(document.getElementById("winRefreshSel")?.value || 60);
+        draftUrl = urlVal;
+        if (!urlVal) {
+          showToast(tr.winNeedUrl, true);
+          return;
+        }
+        const seq = ++actionSeq;
+        const btn = document.getElementById("winApplyUrlBtn");
+        if (btn) btn.disabled = true;
+        try {
+          const res = await saveWindowView({
+            city: "custom",
+            timeMode: currentTime,
+            customUrl: urlVal,
+            refreshSeconds: secVal,
+            forceFetch: true,
+          });
+          if (!isAlive() || seq !== actionSeq) return;
+          currentCity = "custom";
+          currentUrl = urlVal;
+          draftUrl = urlVal;
+          currentRefresh = secVal;
+          if (res?.error) {
+            statusHint = `⚠ ${res.error}`;
+            showToast(errText(res.error), true);
+          } else {
+            statusHint = tr.winLiveOk(secVal);
+            showToast(tr.winSavedToast, false);
+          }
+          loadPreviewImg(res?.dataUrl || "", seq, drawCard);
+        } catch (err) {
+          if (!isAlive() || seq !== actionSeq) return;
+          const msg = err?.message || String(err);
+          statusHint = `⚠ ${msg}`;
+          showToast(errText(msg), true);
+          drawCard();
+        }
+      });
+
+      document.getElementById("winPickImgBtn")?.addEventListener("click", () => {
+        document.getElementById("winImgFile")?.click();
+      });
+
+      document.getElementById("winImgFile")?.addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = "";
+        if (!file) return;
+        const seq = ++actionSeq;
+        try {
+          const dataUrl = await compressWindowImageToDataUrl(file, tr);
+          if (!isAlive() || seq !== actionSeq) return;
+          await saveWindowView({ city: "custom", timeMode: currentTime, dataUrl });
+          if (!isAlive() || seq !== actionSeq) return;
+          currentCity = "custom";
+          currentUrl = "";
+          draftUrl = "";
+          statusHint = "";
+          loadPreviewImg(dataUrl, seq, drawCard);
+          showToast(tr.winSavedToast, false);
+        } catch (err) {
+          if (!isAlive() || seq !== actionSeq) return;
+          const msg = err?.message || String(err);
+          statusHint = `⚠ ${msg}`;
+          showToast(errText(msg), true);
+          drawCard();
+        }
+      });
+
+      document.getElementById("winClearImgBtn")?.addEventListener("click", async () => {
+        const seq = ++actionSeq;
+        try {
+          await saveWindowView({ city: "default", timeMode: currentTime, clearImage: true });
+          if (!isAlive() || seq !== actionSeq) return;
+          currentUrl = "";
+          draftUrl = "";
+          currentImg = null;
+          currentCity = "default";
+          statusHint = "";
+          showToast(tr.winSavedToast, false);
+          drawCard();
+        } catch (err) {
+          if (!isAlive() || seq !== actionSeq) return;
+          const msg = err?.message || String(err);
+          statusHint = `⚠ ${msg}`;
+          showToast(errText(msg), true);
+          drawCard();
+        }
+      });
+    };
+
+    drawCard(true);
+  }
+
+  window.OfficeModals = { renderHireModal, renderOwnerAvatarModal, renderWindowViewModal };
 })();
