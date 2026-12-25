@@ -28,7 +28,7 @@
 
   const uiState = {
     quotaMode: "left",
-    historyRange: "all",
+    historyRange: "2d",
     historyDays: 5,
     expandedAccountId: null,
     tokenRange: "14d",
@@ -158,9 +158,9 @@
           </div>
           <div class="uq-hist-ctrls">
             <div class="uq-seg" role="group" aria-label="History range">
-              <button type="button" class="uq-seg-btn ${uiState.historyRange === "all" ? "active" : ""}" data-uq-range="all">${esc(tr.uqRangeAll)}</button>
+              <button type="button" class="uq-seg-btn ${uiState.historyRange === "2d" ? "active" : ""}" data-uq-range="2d">${esc(tr.uqRange2d)}</button>
               <button type="button" class="uq-seg-btn ${uiState.historyRange === "7d" ? "active" : ""}" data-uq-range="7d">${esc(tr.uqRange7d)}</button>
-              <button type="button" class="uq-seg-btn ${uiState.historyRange === "3d" ? "active" : ""}" data-uq-range="3d">${esc(tr.uqRange3d)}</button>
+              <button type="button" class="uq-seg-btn ${uiState.historyRange === "all" ? "active" : ""}" data-uq-range="all">${esc(tr.uqRangeAll)}</button>
               <button type="button" class="uq-seg-btn ${uiState.historyRange === "custom" ? "active" : ""}" data-uq-range="custom">${esc(tr.uqRangeCustom)}</button>
             </div>
             ${customPill}
@@ -487,7 +487,7 @@
       const engChips = (tok.byEngine || []).map((e) => {
         const meta = provMeta(e.agent);
         const valText = e.tokens > 0
-          ? `<b>${esc(fmtTokens(e.tokens))}</b> <span class="db-muted">(${e.messages})</span>`
+          ? `<b>${esc(fmtTokens(e.tokens))}</b>${e.messages > 0 ? ` <span class="db-muted">(${e.messages})</span>` : ""}`
           : `<span class="db-muted">${e.messages} ${esc(tr.dbMsgUnit)}</span>`;
         return `<span class="uq-eng-chip"><i style="background:${meta.color}"></i>${esc(meta.label)} ${valText}</span>`;
       }).join("");
@@ -500,11 +500,13 @@
       const rowsHtml = tokRows.length
         ? tokRows.slice(0, 7).map((r) => {
             const pct = Math.min(100, Math.max(r.tokens > 0 ? 4 : 0, Math.round((r.tokens / maxTok) * 100)));
+            const sessBadge = r.sessions > 0 ? ` <span class="db-muted">(${r.sessions} ${esc(tr.dbSessUnit)})</span>` : "";
+            const msgPart = r.messages > 0 ? ` · ${r.messages} ${esc(tr.dbMsgUnit)}` : "";
             return `
               <div class="uq-rank-row clickable" data-card-bot="${esc(r.id)}">
                 <div class="db-meter-top">
-                  <span class="db-meter-name">${esc(r.name)} <span class="db-muted">(${r.sessions} ${esc(tr.dbSessUnit)})</span></span>
-                  <span class="db-meter-stat"><b>${esc(fmtTokens(r.tokens))}</b> · ${r.messages} ${esc(tr.dbMsgUnit)}</span>
+                  <span class="db-meter-name">${esc(r.name)}${sessBadge}</span>
+                  <span class="db-meter-stat"><b>${esc(fmtTokens(r.tokens))}</b>${msgPart}</span>
                 </div>
                 <div class="uq-thin-track"><div class="uq-thin-fill calm" style="width:${pct}%"></div></div>
               </div>`;
@@ -512,7 +514,7 @@
         : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`;
 
       const otherHtml = (tok.otherTeam?.tokens || 0) > 0 || (tok.otherTeam?.messages || 0) > 0
-        ? `<div class="db-other-note"><span>${esc(tr.dbOtherWs)} (${tok.otherTeam.sessions} ${esc(tr.dbSessUnit)})</span><span><b>${esc(fmtTokens(tok.otherTeam.tokens))}</b> · ${tok.otherTeam.messages} ${esc(tr.dbMsgUnit)}</span></div>`
+        ? `<div class="db-other-note"><span>${esc(tr.dbOtherWs)}${tok.otherTeam.sessions > 0 ? ` (${tok.otherTeam.sessions} ${esc(tr.dbSessUnit)})` : ""}</span><span><b>${esc(fmtTokens(tok.otherTeam.tokens))}</b>${tok.otherTeam.messages > 0 ? ` · ${tok.otherTeam.messages} ${esc(tr.dbMsgUnit)}` : ""}</span></div>`
         : "";
 
       bodyHtml = `${engChips ? `<div class="db-eng-tok-bar">${engChips}</div>` : ""}<div class="uq-rank-list">${rowsHtml}</div>${otherHtml}`;
@@ -527,7 +529,7 @@
               <div class="db-sess-row ${s.teamId ? "clickable" : ""}" ${s.teamId ? `data-card-bot="${esc(s.teamId)}"` : ""}>
                 <div class="db-sess-top">
                   <span class="db-sess-title">${s.running ? `<span class="db-live-dot"></span>` : ""}${esc(s.title)}</span>
-                  <span class="db-meter-stat"><b>${esc(fmtTokens(s.tokens))}</b> · ${s.messages} ${esc(tr.dbMsgUnit)}</span>
+                  <span class="db-meter-stat"><b>${esc(fmtTokens(s.tokens))}</b>${s.messages > 0 ? ` · ${s.messages} ${esc(tr.dbMsgUnit)}` : ""}</span>
                 </div>
                 <div class="db-sess-meta">
                   ${engPillHtml(s.agent)}
@@ -540,12 +542,13 @@
         : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`;
     }
 
+    const rankScope = !tok.excludesAntigravity || tok.local?.hasLocalData ? tr.uqRankScope : tr.dbTokScope;
     return `
       <div class="db-card">
         <div class="uq-toolbar">
           <div class="uq-tb-left">
             <span class="db-card-title">${esc(tr.uqSecRankings)}</span>
-            <span class="uq-meta-cnt">${esc(tr.dbTokScope)}</span>
+            <span class="uq-meta-cnt">${esc(rankScope)}</span>
           </div>
           <div class="uq-seg">
             <button type="button" class="uq-seg-btn ${tab === "teams" ? "active" : ""}" data-uq-rank-tab="teams">${esc(tr.uqTabTeams)}</button>
@@ -591,7 +594,7 @@
     bindClick("[data-uq-mode]", (el) => { uiState.quotaMode = el.getAttribute("data-uq-mode") === "used" ? "used" : "left"; });
     bindClick("[data-uq-range]", (el) => {
       const r = el.getAttribute("data-uq-range");
-      uiState.historyRange = ["3d", "7d", "custom"].includes(r) ? r : "all";
+      uiState.historyRange = ["2d", "3d", "7d", "all", "custom"].includes(r) ? r : "2d";
     });
     bindClick("[data-uq-acct]", (el) => {
       const id = el.getAttribute("data-uq-acct");

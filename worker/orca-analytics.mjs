@@ -1,6 +1,7 @@
 import { runOrcaJson } from "./orca-data.mjs";
 import { collectOrcaQuotas } from "./orca-quotas.mjs";
-import { collectLocalTokenUsage } from "./orca-token-usage.mjs";
+import { enrichSessionUsageWithLocal, readAgySessionAttribution } from "./orca-session-attribution.mjs";
+import { collectLocalTokenUsage, resolveOrcaUserDataDir } from "./orca-token-usage.mjs";
 
 const ANALYTICS_TTL_MS = 60 * 1000;
 let cachedAnalytics = null;
@@ -45,36 +46,34 @@ function buildLast7Days(nowMs) {
   return days;
 }
 
-function buildLast7TokenDays(nowMs) {
-  return buildLast7Days(nowMs).map((d) => ({
-    key: d.key,
-    label: d.label,
-    tokens: 0,
-    messages: 0,
-    sessions: 0,
-  }));
-}
-
-function buildHeatmap28Days(nowMs) {
-  const days = [];
-  const base = new Date(nowMs);
-  base.setHours(0, 0, 0, 0);
-  for (let i = 27; i >= 0; i--) {
-    const d = new Date(base.getTime() - i * 86400000);
-    days.push({
-      key: dayKeyLocal(d.getTime()),
-      label: `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
-      dow: d.getDay(),
-      tokens: 0,
-      messages: 0,
-      sessions: 0,
-    });
+async function fetchRawSessions(orcaHost, log = null) {
+  if (!orcaHost?.has?.("agent.listSessions")) {
+    log?.("agent.listSessions not reported by orca.host.has()");
+    return { available: false, sessions: [] };
   }
-  return days;
+  try {
+    let res;
+    try {
+      res = await orcaHost.call("agent.listSessions", { limit: 200 });
+    } catch (firstErr) {
+      log?.(`agent.listSessions(limit:200) failed: ${firstErr?.code || ""} ${firstErr?.message || firstErr}`);
+      res = await orcaHost.call("agent.listSessions");
+    }
+    return { available: true, sessions: Array.isArray(res?.sessions) ? res.sessions : [] };
+  } catch (err) {
+    log?.(`agent.listSessions failed: ${err?.code || ""} ${err?.message || err}`);
+    return { available: false, sessions: [] };
+  }
 }
 
-function buildHourly24() {
-  return Array.from({ length: 24 }, (_, hour) => ({ hour, tokens: 0, messages: 0, sessions: 0 }));
+async function fetchRecentBotWorktrees(orcaBin) {
+  if (!orcaBin) return [];
+  try {
+    const res = await runOrcaJson(orcaBin, ["worktree", "ps", "--since", "14d"], 6000);
+    return Array.isArray(res?.worktrees) ? res.worktrees.filter((w) => w?.bot) : [];
+  } catch {
+    return [];
+  }
 }
 
 function isStalled(entity, nowMs) {
@@ -224,151 +223,7 @@ async function fetchOrcaDiagnostics(orcaBin) {
   }
 }
 
-async function fetchSessionUsage(orcaHost, bots, nowMs, log = null) {
-  const empty = {
-    available: false,
-    excludesAntigravity: true,
-    totalTokens: 0,
-    totalMessages: 0,
-    sessionCount: 0,
-    runningSessions: 0,
-    byEngine: [],
-    byTeamMap: new Map(),
-    otherTeam: { tokens: 0, messages: 0, sessions: 0 },
-    dailyTokens: buildLast7TokenDays(nowMs),
-    heatmap28d: buildHeatmap28Days(nowMs),
-    hourly24: buildHourly24(),
-    topSessions: [],
-  };
-  if (!orcaHost?.has?.("agent.listSessions")) {
-    log?.("agent.listSessions not reported by orca.host.has()");
-    return empty;
-  }
 
-  try {
-    let res;
-    try {
-      res = await orcaHost.call("agent.listSessions", { limit: 200 });
-    } catch (firstErr) {
-      log?.(`agent.listSessions(limit:200) failed: ${firstErr?.code || ""} ${firstErr?.message || firstErr}`);
-      res = await orcaHost.call("agent.listSessions");
-    }
-    const sessions = Array.isArray(res?.sessions) ? res.sessions : [];
-
-    const wsToBot = new Map();
-    const botNameById = new Map();
-    for (const b of bots) {
-      botNameById.set(b.id, b.name);
-      if (b.worktreeId) wsToBot.set(b.worktreeId, b.id);
-      for (const w of b.workers || []) {
-        if (w.worktreeId) wsToBot.set(w.worktreeId, b.id);
-      }
-    }
-
-    let totalTokens = 0;
-    let totalMessages = 0;
-    let runningSessions = 0;
-    const engineAgg = new Map();
-    const byTeamMap = new Map();
-    const otherTeam = { tokens: 0, messages: 0, sessions: 0 };
-    const dailyTokens = buildLast7TokenDays(nowMs);
-    const dailyMap = new Map(dailyTokens.map((d) => [d.key, d]));
-    const heatmap28d = buildHeatmap28Days(nowMs);
-    const heatMap = new Map(heatmap28d.map((d) => [d.key, d]));
-    const hourly24 = buildHourly24();
-    const heavyList = [];
-
-    for (const s of sessions) {
-      const tokens = Math.max(0, Number(s?.totalTokens || 0));
-      const messages = Math.max(0, Number(s?.messageCount || 0));
-      const agent = String(s?.agent || "other").toLowerCase();
-      totalTokens += tokens;
-      totalMessages += messages;
-      if (s?.running) runningSessions += 1;
-
-      const engRow = engineAgg.get(agent) || { agent, tokens: 0, messages: 0, sessions: 0 };
-      engRow.tokens += tokens;
-      engRow.messages += messages;
-      engRow.sessions += 1;
-      engineAgg.set(agent, engRow);
-
-      const botId = s?.workspaceId ? wsToBot.get(s.workspaceId) : null;
-      if (botId) {
-        const tRow = byTeamMap.get(botId) || { tokens: 0, messages: 0, sessions: 0 };
-        tRow.tokens += tokens;
-        tRow.messages += messages;
-        tRow.sessions += 1;
-        byTeamMap.set(botId, tRow);
-      } else {
-        otherTeam.tokens += tokens;
-        otherTeam.messages += messages;
-        otherTeam.sessions += 1;
-      }
-
-      if (s?.updatedAt) {
-        const tsNum = Number(s.updatedAt);
-        const dayK = dayKeyLocal(tsNum);
-        const dk = dailyMap.get(dayK);
-        if (dk) {
-          dk.tokens += tokens;
-          dk.messages += messages;
-          dk.sessions += 1;
-        }
-        const hk = heatMap.get(dayK);
-        if (hk) {
-          hk.tokens += tokens;
-          hk.messages += messages;
-          hk.sessions += 1;
-        }
-        const hr = new Date(tsNum).getHours();
-        if (hr >= 0 && hr < 24) {
-          hourly24[hr].tokens += tokens;
-          hourly24[hr].messages += messages;
-          hourly24[hr].sessions += 1;
-        }
-      }
-
-      if (tokens > 0 || messages > 0) {
-        const rawTitle = String(s?.title || s?.branch || "Session").replace(/\s+/g, " ").trim();
-        heavyList.push({
-          sessionId: String(s?.sessionId || ""),
-          title: rawTitle.length > 68 ? `${rawTitle.slice(0, 67)}…` : rawTitle,
-          agent,
-          teamId: botId || null,
-          teamName: botId ? botNameById.get(botId) || "" : "",
-          tokens,
-          messages,
-          updatedAt: s?.updatedAt || null,
-          running: Boolean(s?.running),
-        });
-      }
-    }
-
-    const byEngine = [...engineAgg.values()].sort((a, b) => b.tokens - a.tokens || b.messages - a.messages);
-    const topSessions = heavyList
-      .sort((a, b) => b.tokens - a.tokens || b.messages - a.messages)
-      .slice(0, 6);
-
-    return {
-      available: true,
-      excludesAntigravity: true,
-      totalTokens,
-      totalMessages,
-      sessionCount: sessions.length,
-      runningSessions,
-      byEngine,
-      byTeamMap,
-      otherTeam,
-      dailyTokens,
-      heatmap28d,
-      hourly24,
-      topSessions,
-    };
-  } catch (err) {
-    log?.(`agent.listSessions failed: ${err?.code || ""} ${err?.message || err}`);
-    return empty;
-  }
-}
 
 function collectLinkedRefsRollup(snapshot, itemsByBot) {
   const out = [];
@@ -457,10 +312,12 @@ export async function collectOfficeAnalytics(
   }
 
   const bots = Array.isArray(snapshot?.bots) ? snapshot.bots : [];
-  const [itemSummaries, automations, sessionUsage, diagnostics, accountQuotas, localTokenUsage] = await Promise.all([
+  const resolvedUserDataDir = resolveOrcaUserDataDir({ userDataDir });
+  const [itemSummaries, automations, rawSessionRes, extraWorktrees, diagnostics, accountQuotas, localTokenUsageRaw, agyAttribution] = await Promise.all([
     mapWithConcurrency(bots, 3, async (b) => [b.id, await fetchBotItemsSummary(orcaBin, b.name)]),
     fetchAutomationsDetail(orcaBin, bots, mods.automations),
-    fetchSessionUsage(orcaHost, bots, now, log),
+    fetchRawSessions(orcaHost, log),
+    fetchRecentBotWorktrees(orcaBin),
     mods.diagnostics ? fetchOrcaDiagnostics(orcaBin) : Promise.resolve({ available: false, disabled: true }),
     mods.accountQuotas
       ? collectOrcaQuotas(orcaBin, { nowMs: now, userDataDir, log })
@@ -471,7 +328,18 @@ export async function collectOfficeAnalytics(
           summary: { totalAccounts: 0, activeAccounts: 0, highUsageAccounts: 0, exhaustedAccounts: 0, providers: [] },
         }),
     Promise.resolve().then(() => collectLocalTokenUsage({ nowMs: now, userDataDir, log })),
+    readAgySessionAttribution({ userDataDir: resolvedUserDataDir, log }),
   ]);
+  const sessionUsage = enrichSessionUsageWithLocal({
+    sessionAvailable: rawSessionRes.available,
+    rawSessions: rawSessionRes.sessions,
+    localTokenUsage: localTokenUsageRaw,
+    agyAttribution,
+    bots,
+    extraWorktrees,
+    nowMs: now,
+  });
+  const { _attribution: _omitAttr, ...localTokenUsage } = localTokenUsageRaw || {};
   const itemsByBot = new Map(itemSummaries);
 
   const dailyTrend = buildLast7Days(now);

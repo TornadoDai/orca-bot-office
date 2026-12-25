@@ -6,7 +6,7 @@
 - **在范围内**：
   - 覆盖 Orca `orca account list --json` 支持的全部 14 种平台及同平台多账号的实时订阅额度统计（默认展示**剩余 %**，支持一键切换**已用 %**）。
   - 跨平台只读解析 Orca 本地 `orca-usage-readings.json`，为每个账号提供可展开的纯 SVG 历史变化曲线（7d 周期曲线含重置虚线 + 5h 短窗脉冲 + 悬停精确读数）。
-  - 升级 Token 用量统计：保留 `agent.listSessions` 提供的团队归属、重度会话与 24h 活跃分布，同时在独立模块 `worker/orca-token-usage.mjs` 只读聚合本地多引擎真实 Token（Orca `orca-claude-usage.json` / `orca-codex-usage.json` / `orca-muse-usage.json` 的 `dailyAggregates`，Antigravity `transcript.jsonl` 按会话 `<cid>` 去重，以及 Pi `~/.pi/agent/sessions/*/*.jsonl`），并保留 180 天 `dailyAll` 明细支持前端 `7天 / 14天 / 30天 / 自定义（近 N 天）` 即时重算与引擎筛选联动。
+  - 升级 Token 用量统计：在 `worker/orca-token-usage.mjs` + `worker/orca-token-delta.mjs` + `worker/orca-session-attribution.mjs` 中只读聚合本地多引擎真实 Token（Orca `orca-claude-usage.json` / `orca-codex-usage.json` / `orca-muse-usage.json` 的 `dailyAggregates`，Claude `~/.claude/projects/*/*.jsonl` 与 `subagents/*.jsonl` 及 Codex `~/.codex/sessions/**/*.jsonl` 基于 `scanState.lastScanCompletedAt` 的实时增量补扫，Antigravity `transcript.jsonl` 按会话 `<cid>` 去重，以及 Pi `~/.pi/agent/sessions/*/*.jsonl`），保留 180 天 `dailyAll` 明细，并统一驱动 28 天热力图、24 小时多引擎时段分布，以及通过只读 `node:sqlite` 回填 Antigravity / Codex 团队与重度会话归属。
   - 重构 `usage` 分区为 4 张结构清晰、响应式、支持浅/深双主题与中英双语的模块卡，并全部纳入现有仪表盘模块开关抽屉。
 - **不在范围内**：
   - 不读取 `~/.config/magpie/` 或任何非 Orca 数据源。
@@ -49,13 +49,21 @@
   - 若某 `provider` 存在 `orca-usage-readings.json` 序列但实时返回无 `accountId`，直接归属该 `provider` 主账号。
 - 每个点保留 `[tsSec, usedPercent, resetAtSec | null]`，按窗口归入账号对象的 `history` 字段（控制单条序列最多保留最近 500 点防止 IPC 负载膨胀）。
 
-### 2.4 多引擎本地按日 Token 与模型/缓存聚合（`worker/orca-token-usage.mjs`）
-- 独立拆分到 `worker/orca-token-usage.mjs`（并在 `worker/orca-quotas.mjs` 保留 re-export），聚合 5 类原生本地数据：
-  - `claude` / `codex` / `muse`：只读解析 Orca 数据目录下的 `orca-*-usage.json` 中的 `dailyAggregates`（不读取 `sessions` 原文）。
-  - `antigravity`：只读扫描 `<orcaUserDataDir>/agy-sessions/*/brain/*/.system_generated/logs/transcript.jsonl` 与 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`（绝不读 `transcript_full.jsonl`），按 `<cid>` 去重，仅提取含 `input_tokens` 行的 `created_at` / `model` / `input_tokens` / `cache_read_tokens` / `output_tokens`（`totalTokens = input + cacheRead + output`，缓存命中分母 = `input + cacheRead`）。
-  - `pi`：只读扫描 `~/.pi/agent/sessions/*/*.jsonl`，提取 `type === "message"` 且含 `usage` 的行（`input` / `output` / `cacheRead` / `cacheWrite` / `reasoning` / `totalTokens`）。
-- **按文件增量缓存**：JSONL 文件仅扫描近 180 天修改文件，并按 `(filePath, mtimeMs, size)` 缓存在内存中（仅缓存聚合后的日/模型数值，不留存正文/凭据），热刷新 `< 20ms`、冷扫 `< 500ms`。
-- 输出近 180 天紧凑 `dailyAll`（仅含非零活跃日，单日携带 `byEngine` 与 `byModel`），配合 `queryLastNDaysUsage` 支持前端 `7天 / 14天 / 30天 / 自定义（近 1~180 天）` 即时重算；任一本地文件缺失、损坏或超限时静默忽略，绝不影响主流程。
+### 2.4 多引擎本地按日 Token、实时增量补扫与模型/缓存聚合（`worker/orca-token-usage.mjs` & `worker/orca-token-delta.mjs`）
+- 聚合 5 类原生本地数据：
+  - `claude` / `codex` / `muse`：只读解析 Orca 数据目录下的 `orca-*-usage.json` 中的 `dailyAggregates`（不读取 `sessions` 原文），并读取 `scanState.lastScanCompletedAt` 作为增量水位线。
+  - **Claude / Codex 实时增量补扫（`worker/orca-token-delta.mjs`）**：消除 Orca 后台扫描 1~2 小时滞后：
+    - 扫描 `~/.claude/projects/*/*.jsonl` 与 `subagents/*.jsonl` 中 `mtimeMs >= lastScanCompletedAt - 60000` 的文件（缺失 `orca-claude-usage.json` 时回退扫描近 14 天），按 `message.id`（缺省用 `requestId`）严格去重取最终/最大 usage，仅累加最终时间戳 `> lastScanCompletedAt` 的增量；超大 JSONL（>4MB）自动采用向后分块尾扫，兼顾内存与冷扫耗时。
+    - 扫描 `~/.codex/sessions/**/*.jsonl` 中 `mtimeMs >= lastScanCompletedAt - 60000` 的文件（支持 `YYYY/MM/DD` 目录剪枝），跟踪 `turn_context` 的 `model`，解析 `event_msg` `token_count` 的 `last_token_usage`（跳过连续重复 `total_token_usage` 状态帧），仅累加 `> lastScanCompletedAt` 的增量。
+  - `antigravity`：只读扫描 `<orcaUserDataDir>/agy-sessions/*/brain/*/.system_generated/logs/transcript.jsonl` 与 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`（绝不读 `transcript_full.jsonl`），按 `<cid>` 去重，同时记录每会话 `{ cid, totalTokens, tokens14d, stepCount, updatedAt, model }` 与按步本地小时分布。
+  - `pi`：只读扫描 `~/.pi/agent/sessions/*/*.jsonl`，提取 `type === "message"` 且含 `usage` 的行及按步本地小时分布。
+- **按文件增量缓存**：JSONL 文件按 `(filePath, mtimeMs, size)` 缓存在内存中（仅缓存聚合后的日/小时/模型数值，不留存正文/凭据），热刷新 `< 20ms`、冷扫 `< 600ms`。
+- 输出近 180 天紧凑 `dailyAll`（仅含非零活跃日，单日携带 `byEngine` 与 `byModel`）以及近 14 天多引擎精确本地小时分布 `hourly24`。
+
+### 2.5 热力图统一与 Antigravity / Codex 团队归属回填（`worker/orca-session-attribution.mjs`）
+- **近 28 天热力图 (`heatmap28d`)**：直接由 `localTokenUsage.dailyAll` 驱动（覆盖全部本地引擎），保证热力图峰值日与每日色阶与「Token 消耗趋势」100% 同源一致；无本地数据时回退至 `agent.listSessions`。
+- **24 小时用量峰值 (`hourly24`)**：以 Antigravity / Pi / Claude & Codex 实时日志的真实消息时间戳小时分布为主，并安全合并 `agent.listSessions` 中未重叠的扫描前 Claude/Codex 会话小时，不再遗漏 Antigravity。
+- **Antigravity & Codex 团队/重度会话回填**：动态 `import("node:sqlite")`（`try/catch` 包裹，`readOnly: true` 并在 `finally` 关闭，不支持时静默降级），只读查询 `agent-session-domain.db`（`agent_session_records` 的 `providerHandleChain[].handle.nativeId` → `workspaceId` / `launchDirectory`）与 `conversation_summaries.db`（仅查 `conversation_id, title, workspace_uris` 文本列），将 `agent.listSessions` 中 `totalTokens === 0` 的 Antigravity 会话及未纳入 200 条上限的近 14 天 Antigravity 会话按 `<cid>` 去重回填，并结合 `orca-claude-usage.json` / `orca-codex-usage.json` 近 14 天 `worktreeId` 按 `(botId, engine)` 取 `Math.max` 对齐归属，杜绝重复累加。
 
 ## 3. 重构后的 UI 架构（`panel/dashboard-usage.js`）
 所有新增与重构的「用量与额度」视图收口在 `panel/dashboard-usage.js`（及配套纯 SVG 图表模块 `panel/dashboard-usage-charts.js` 与样式表 `panel/dashboard-usage.css`，纯 SVG + 零 `backdrop-filter` + CSS 变量适配深浅双主题 + 遵循单文件 ≤ 800 行）。
@@ -64,7 +72,7 @@
 1. **`accountQuotas`（订阅账号额度总览 + 内联历史曲线，置顶）**：
    - 工具条：极简标题 + 账号数/告急角标 + 一键切换 **剩余 %（默认）/ 已用 %**。
    - 多账号卡片网格：中性细边框 + 7px 平台色点，`align-items: start` 消除卡片底部留白；仅提示偏快/已耗尽等关键状态，自动隐藏已过期的纯历史窗口。
-   - **点击账号卡片展开纯 SVG 历史曲线**：头部内置时间窗切换（`全部 | 7天 | 3天 | 自定义`），选「自定义」后内联展示紧凑「近 [ N ] 天 ✓」（1~90 天，默认 5 天，按 Enter / 失焦 / change / 点击 ✓ 生效不吞焦点；`N <= 3` 自动切为 `MM-DD HH:mm` 细刻度）；展示 7d 周期趋势（含周期重置虚线与周期内异常跳变红虚线）与 5h 短窗脉冲，支持悬停读数。
+   - **点击账号卡片展开纯 SVG 历史曲线**：头部内置时间窗切换（`2天 | 7天 | 全部 | 自定义`，默认选中 **`2天`**，因 `2天 <= 3天` 自动使用 `MM-DD HH:mm` 高分辨率刻度），选「自定义」后内联展示紧凑「近 [ N ] 天 ✓」（1~90 天，默认 5 天，按 Enter / 失焦 / change / 点击 ✓ 生效不吞焦点）；展示 7d 周期趋势（含周期重置虚线与周期内异常跳变红虚线）与 5h 短窗脉冲，支持悬停读数。
 2. **`tokenOverview`（Token 消耗趋势与模型/缓存拆解）**：
    - 标题下无边框紧凑汇总行（总 Tokens · 缓存命中率 · 日均）+ 时间窗切换（`7天 | 14天 | 30天 | 自定义`，选「自定义」内联展示「近 [ N ] 天 ✓」，1~180 天默认 10 天）+ 多引擎堆叠柱状图（自动稀疏长区间 X 轴刻度）+ Top 5 模型 4px 占比条与缓存命中率；动态展示实际聚合引擎（如 `Claude / Codex / Antigravity / Pi`）。
 3. **`usageHeatmap`（28 天活跃热力图 & 24 小时高峰分布）**：
