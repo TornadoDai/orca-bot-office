@@ -6,7 +6,7 @@
 - **在范围内**：
   - 覆盖 Orca `orca account list --json` 支持的全部 14 种平台及同平台多账号的实时订阅额度统计（默认展示**剩余 %**，支持一键切换**已用 %**）。
   - 跨平台只读解析 Orca 本地 `orca-usage-readings.json`，为每个账号提供可展开的纯 SVG 历史变化曲线（7d 周期曲线含重置虚线 + 5h 短窗脉冲 + 悬停精确读数）。
-  - 升级 Token 用量统计：保留 `agent.listSessions` 提供的团队归属、重度会话与 24h 活跃分布，同时在独立模块 `worker/orca-token-usage.mjs` 只读聚合本地多引擎真实 Token（Orca `orca-claude-usage.json` / `orca-codex-usage.json` / `orca-muse-usage.json` 的 `dailyAggregates`，Antigravity `transcript.jsonl` 按会话 `<cid>` 去重，以及 Pi `~/.pi/agent/sessions/*/*.jsonl`），并保留 180 天 `dailyAll` 明细支持前端 `7天 / 14天 / 30天 / 自定义日期` 即时重算与引擎筛选联动。
+  - 升级 Token 用量统计：保留 `agent.listSessions` 提供的团队归属、重度会话与 24h 活跃分布，同时在独立模块 `worker/orca-token-usage.mjs` 只读聚合本地多引擎真实 Token（Orca `orca-claude-usage.json` / `orca-codex-usage.json` / `orca-muse-usage.json` 的 `dailyAggregates`，Antigravity `transcript.jsonl` 按会话 `<cid>` 去重，以及 Pi `~/.pi/agent/sessions/*/*.jsonl`），并保留 180 天 `dailyAll` 明细支持前端 `7天 / 14天 / 30天 / 自定义（近 N 天）` 即时重算与引擎筛选联动。
   - 重构 `usage` 分区为 4 张结构清晰、响应式、支持浅/深双主题与中英双语的模块卡，并全部纳入现有仪表盘模块开关抽屉。
 - **不在范围内**：
   - 不读取 `~/.config/magpie/` 或任何非 Orca 数据源。
@@ -55,7 +55,7 @@
   - `antigravity`：只读扫描 `<orcaUserDataDir>/agy-sessions/*/brain/*/.system_generated/logs/transcript.jsonl` 与 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`（绝不读 `transcript_full.jsonl`），按 `<cid>` 去重，仅提取含 `input_tokens` 行的 `created_at` / `model` / `input_tokens` / `cache_read_tokens` / `output_tokens`（`totalTokens = input + cacheRead + output`，缓存命中分母 = `input + cacheRead`）。
   - `pi`：只读扫描 `~/.pi/agent/sessions/*/*.jsonl`，提取 `type === "message"` 且含 `usage` 的行（`input` / `output` / `cacheRead` / `cacheWrite` / `reasoning` / `totalTokens`）。
 - **按文件增量缓存**：JSONL 文件仅扫描近 180 天修改文件，并按 `(filePath, mtimeMs, size)` 缓存在内存中（仅缓存聚合后的日/模型数值，不留存正文/凭据），热刷新 `< 20ms`、冷扫 `< 500ms`。
-- 输出近 180 天紧凑 `dailyAll`（仅含非零活跃日，单日携带 `byEngine` 与 `byModel`），配合 `queryDailyUsageRange` 支持前端 `7天 / 14天 / 30天 / 自定义起止日期` 即时重算；任一本地文件缺失、损坏或超限时静默忽略，绝不影响主流程。
+- 输出近 180 天紧凑 `dailyAll`（仅含非零活跃日，单日携带 `byEngine` 与 `byModel`），配合 `queryLastNDaysUsage` 支持前端 `7天 / 14天 / 30天 / 自定义（近 1~180 天）` 即时重算；任一本地文件缺失、损坏或超限时静默忽略，绝不影响主流程。
 
 ## 3. 重构后的 UI 架构（`panel/dashboard-usage.js`）
 所有新增与重构的「用量与额度」视图收口在 `panel/dashboard-usage.js`（及配套纯 SVG 图表模块 `panel/dashboard-usage-charts.js` 与样式表 `panel/dashboard-usage.css`，纯 SVG + 零 `backdrop-filter` + CSS 变量适配深浅双主题 + 遵循单文件 ≤ 800 行）。
@@ -64,9 +64,9 @@
 1. **`accountQuotas`（订阅账号额度总览 + 内联历史曲线，置顶）**：
    - 工具条：极简标题 + 账号数/告急角标 + 一键切换 **剩余 %（默认）/ 已用 %**。
    - 多账号卡片网格：中性细边框 + 7px 平台色点，`align-items: start` 消除卡片底部留白；仅提示偏快/已耗尽等关键状态，自动隐藏已过期的纯历史窗口。
-   - **点击账号卡片展开纯 SVG 历史曲线**：头部内置时间窗切换（`全部 | 7天 | 3天 | 自定义`），选「自定义」后展开本地起止日期区间条 `[startDate 00:00:00, endDate 23:59:59]`（短区间自动显示 `MM-DD HH:mm` 刻度）；展示 7d 周期趋势（含周期重置虚线与周期内异常跳变红虚线）与 5h 短窗脉冲，支持悬停读数。
+   - **点击账号卡片展开纯 SVG 历史曲线**：头部内置时间窗切换（`全部 | 7天 | 3天 | 自定义`），选「自定义」后内联展示紧凑「近 [ N ] 天 ✓」（1~90 天，默认 5 天，按 Enter / 失焦 / change / 点击 ✓ 生效不吞焦点；`N <= 3` 自动切为 `MM-DD HH:mm` 细刻度）；展示 7d 周期趋势（含周期重置虚线与周期内异常跳变红虚线）与 5h 短窗脉冲，支持悬停读数。
 2. **`tokenOverview`（Token 消耗趋势与模型/缓存拆解）**：
-   - 标题下无边框紧凑汇总行（总 Tokens · 缓存命中率 · 日均）+ 时间窗切换（`7天 | 14天 | 30天 | 自定义`）+ 多引擎堆叠柱状图（自动稀疏长区间 X 轴刻度）+ Top 5 模型 4px 占比条与缓存命中率；动态展示实际聚合引擎（如 `Claude / Codex / Antigravity / Pi`）。
+   - 标题下无边框紧凑汇总行（总 Tokens · 缓存命中率 · 日均）+ 时间窗切换（`7天 | 14天 | 30天 | 自定义`，选「自定义」内联展示「近 [ N ] 天 ✓」，1~180 天默认 10 天）+ 多引擎堆叠柱状图（自动稀疏长区间 X 轴刻度）+ Top 5 模型 4px 占比条与缓存命中率；动态展示实际聚合引擎（如 `Claude / Codex / Antigravity / Pi`）。
 3. **`usageHeatmap`（28 天活跃热力图 & 24 小时高峰分布）**：
    - 保留现有双卡布局，统一色阶与视觉层级。
 4. **`tokenRankings`（团队消耗排行 / Top 重度会话双 Tab 合并卡）**：

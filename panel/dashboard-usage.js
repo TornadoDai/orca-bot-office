@@ -29,16 +29,17 @@
   const uiState = {
     quotaMode: "left",
     historyRange: "all",
-    historyStart: "",
-    historyEnd: "",
-    historySwapped: false,
+    historyDays: 5,
     expandedAccountId: null,
     tokenRange: "14d",
-    tokenStart: "",
-    tokenEnd: "",
-    tokenSwapped: false,
+    tokenDays: 10,
     rankingTab: "teams",
   };
+
+  function clampDays(raw, min, max, fallback) {
+    const n = parseInt(String(raw ?? "").trim(), 10);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  }
 
   function dayKeyLocal(ts) {
     const d = new Date(Number(ts));
@@ -120,16 +121,14 @@
 
   /* ── 1) Account Quotas Card + Inline History Section ── */
 
-  function getHistoryBounds(series) {
-    const allTs = series.flatMap((s) => (s.points || []).map((p) => p[0]));
-    if (!allTs.length) {
-      const today = dayKeyLocal(Date.now());
-      return { minDay: shiftDay(today, -6), maxDay: today };
-    }
-    return {
-      minDay: dayKeyLocal(Math.min(...allTs) * 1000),
-      maxDay: dayKeyLocal(Math.max(...allTs) * 1000),
-    };
+  function renderDaysInputPill({ attrInput, attrApply, value, min, max, tr }) {
+    return `
+      <span class="uq-days-pill">
+        <span>${esc(tr.uqDaysPrefix)}</span>
+        <input type="number" class="uq-days-inp" ${attrInput} min="${min}" max="${max}" step="1" inputmode="numeric" value="${value}"/>
+        <span>${esc(tr.uqDaysSuffix)}</span>
+        <button type="button" class="uq-days-apply" ${attrApply} title="${esc(tr.uqDaysApply)}">✓</button>
+      </span>`;
   }
 
   function renderHistoryDrawer(acct, tr) {
@@ -138,35 +137,16 @@
     const series = Object.values(acct.history || {}).filter((s) => Array.isArray(s?.points) && s.points.length > 0);
     const longSeries = series.filter((s) => Number(s.windowMinutes || 10080) >= 1440);
     const shortSeries = series.filter((s) => Number(s.windowMinutes || 300) < 1440);
+    const histDays = clampDays(uiState.historyDays, 1, 90, 5);
 
-    const bounds = getHistoryBounds(series);
-    let customRange = null;
-    let dateBarHtml = "";
-    if (uiState.historyRange === "custom") {
-      if (!uiState.historyStart || !uiState.historyEnd) {
-        const defStart = shiftDay(bounds.maxDay, -6);
-        uiState.historyStart = defStart < bounds.minDay ? bounds.minDay : defStart;
-        uiState.historyEnd = bounds.maxDay;
-      }
-      customRange = { startDay: uiState.historyStart, endDay: uiState.historyEnd };
-      dateBarHtml = `
-        <div class="uq-date-bar">
-          <input type="date" class="uq-date-inp" data-uq-hist-start value="${esc(uiState.historyStart)}" min="${esc(bounds.minDay)}" max="${esc(bounds.maxDay)}"/>
-          <span class="uq-date-sep">~</span>
-          <input type="date" class="uq-date-inp" data-uq-hist-end value="${esc(uiState.historyEnd)}" min="${esc(bounds.minDay)}" max="${esc(bounds.maxDay)}"/>
-          <button type="button" class="uq-date-reset" data-uq-hist-reset="${esc(bounds.minDay)}|${esc(bounds.maxDay)}">${esc(tr.uqDateReset)}</button>
-          ${uiState.historySwapped ? `<span class="uq-date-hint">${esc(tr.uqDateSwapped)}</span>` : ""}
-        </div>`;
-    }
+    const customPill = uiState.historyRange === "custom"
+      ? renderDaysInputPill({ attrInput: "data-uq-hist-days", attrApply: "data-uq-hist-apply", value: histDays, min: 1, max: 90, tr })
+      : "";
 
-    let body = `<div class="db-empty" style="border:none;padding:10px">${esc(tr.uqNoHistory)}</div>`;
-    if (series.length && charts) {
-      const longHtml = charts.renderLongHistorySvg(longSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr, customRange);
-      const shortHtml = charts.renderShortPulseSvg(shortSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr, customRange);
-      body = longHtml || shortHtml
-        ? `${longHtml}${shortHtml}`
-        : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.uqNoRangeHistory)}</div>`;
-    }
+    const body = series.length && charts
+      ? `${charts.renderLongHistorySvg(longSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr, histDays)}
+         ${charts.renderShortPulseSvg(shortSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr, histDays)}`
+      : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.uqNoHistory)}</div>`;
 
     return `
       <div class="uq-hist-panel">
@@ -183,10 +163,10 @@
               <button type="button" class="uq-seg-btn ${uiState.historyRange === "3d" ? "active" : ""}" data-uq-range="3d">${esc(tr.uqRange3d)}</button>
               <button type="button" class="uq-seg-btn ${uiState.historyRange === "custom" ? "active" : ""}" data-uq-range="custom">${esc(tr.uqRangeCustom)}</button>
             </div>
+            ${customPill}
             <button type="button" class="uq-close-btn" data-uq-close-hist="1" aria-label="Close">×</button>
           </div>
         </div>
-        ${dateBarHtml}
         ${body}
         <div class="uq-tooltip" id="uqTooltip" style="display:none"></div>
       </div>`;
@@ -395,33 +375,16 @@
     const range = ["7d", "14d", "30d", "custom"].includes(uiState.tokenRange) ? uiState.tokenRange : "14d";
 
     let days = [], totalTokens = 0, cacheHitRate = null, avgDaily = 0, activeDays = 0, models = [], engines = [];
-    let scopeLabel = "", dateBarHtml = "";
+    let scopeLabel = "", tokCustomPill = "";
 
     if (useLocal) {
       const today = dayKeyLocal(Date.now());
-      const minAvail = localTok.minDay || shiftDay(today, -179);
-      const maxAvail = localTok.maxDay || today;
-      let startDay, endDay;
+      const tokDays = clampDays(uiState.tokenDays, 1, 180, 10);
+      const spanN = range === "7d" ? 7 : range === "30d" ? 30 : range === "custom" ? tokDays : 14;
+      const endDay = today;
+      const startDay = shiftDay(today, -(spanN - 1));
       if (range === "custom") {
-        if (!uiState.tokenStart || !uiState.tokenEnd) {
-          const defStart = shiftDay(maxAvail, -13);
-          uiState.tokenStart = defStart < minAvail ? minAvail : defStart;
-          uiState.tokenEnd = maxAvail;
-        }
-        startDay = uiState.tokenStart;
-        endDay = uiState.tokenEnd;
-        dateBarHtml = `
-          <div class="uq-date-bar">
-            <input type="date" class="uq-date-inp" data-uq-tok-start value="${esc(uiState.tokenStart)}" min="${esc(minAvail)}" max="${esc(today)}"/>
-            <span class="uq-date-sep">~</span>
-            <input type="date" class="uq-date-inp" data-uq-tok-end value="${esc(uiState.tokenEnd)}" min="${esc(minAvail)}" max="${esc(today)}"/>
-            <button type="button" class="uq-date-reset" data-uq-tok-reset="${esc(minAvail)}|${esc(maxAvail)}">${esc(tr.uqDateReset)}</button>
-            ${uiState.tokenSwapped ? `<span class="uq-date-hint">${esc(tr.uqDateSwapped)}</span>` : ""}
-          </div>`;
-      } else {
-        const spanN = range === "7d" ? 7 : range === "30d" ? 30 : 14;
-        endDay = today;
-        startDay = shiftDay(today, -(spanN - 1));
+        tokCustomPill = renderDaysInputPill({ attrInput: "data-uq-tok-days", attrApply: "data-uq-tok-apply", value: tokDays, min: 1, max: 180, tr });
       }
 
       const sliced = Array.isArray(localTok.dailyAll)
@@ -487,14 +450,16 @@
             <span class="uq-meta-cnt">${esc(scopeLabel)}</span>
           </div>
           ${useLocal ? `
-            <div class="uq-seg">
-              <button type="button" class="uq-seg-btn ${range === "7d" ? "active" : ""}" data-uq-tok-range="7d">${esc(tr.uqRange7d)}</button>
-              <button type="button" class="uq-seg-btn ${range === "14d" ? "active" : ""}" data-uq-tok-range="14d">${esc(tr.uqRange14d)}</button>
-              <button type="button" class="uq-seg-btn ${range === "30d" ? "active" : ""}" data-uq-tok-range="30d">${esc(tr.uqRange30d)}</button>
-              <button type="button" class="uq-seg-btn ${range === "custom" ? "active" : ""}" data-uq-tok-range="custom">${esc(tr.uqRangeCustom)}</button>
+            <div class="uq-tb-right">
+              <div class="uq-seg">
+                <button type="button" class="uq-seg-btn ${range === "7d" ? "active" : ""}" data-uq-tok-range="7d">${esc(tr.uqRange7d)}</button>
+                <button type="button" class="uq-seg-btn ${range === "14d" ? "active" : ""}" data-uq-tok-range="14d">${esc(tr.uqRange14d)}</button>
+                <button type="button" class="uq-seg-btn ${range === "30d" ? "active" : ""}" data-uq-tok-range="30d">${esc(tr.uqRange30d)}</button>
+                <button type="button" class="uq-seg-btn ${range === "custom" ? "active" : ""}" data-uq-tok-range="custom">${esc(tr.uqRangeCustom)}</button>
+              </div>
+              ${tokCustomPill}
             </div>` : ""}
         </div>
-        ${dateBarHtml}
         <div class="uq-summary-line">${summaryParts.join(`<span class="uq-sep">·</span>`)}</div>
         <div class="uq-tok-chart-wrap">
           ${days.some((d) => d.totalTokens > 0) && charts ? charts.renderDailyTokenBarsSvg(days, engines, provMeta, fmtTokens) : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`}
@@ -627,56 +592,40 @@
     bindClick("[data-uq-range]", (el) => {
       const r = el.getAttribute("data-uq-range");
       uiState.historyRange = ["3d", "7d", "custom"].includes(r) ? r : "all";
-      uiState.historySwapped = false;
     });
     bindClick("[data-uq-acct]", (el) => {
       const id = el.getAttribute("data-uq-acct");
       uiState.expandedAccountId = uiState.expandedAccountId === id ? null : id;
-      uiState.historyStart = "";
-      uiState.historyEnd = "";
-      uiState.historySwapped = false;
     });
     bindClick("[data-uq-close-hist]", () => { uiState.expandedAccountId = null; });
     bindClick("[data-uq-tok-range]", (el) => {
       const r = el.getAttribute("data-uq-tok-range");
       uiState.tokenRange = ["7d", "14d", "30d", "custom"].includes(r) ? r : "14d";
-      uiState.tokenSwapped = false;
     });
     bindClick("[data-uq-rank-tab]", (el) => { uiState.rankingTab = el.getAttribute("data-uq-rank-tab") === "sessions" ? "sessions" : "teams"; });
 
-    bindClick("[data-uq-hist-reset]", (el) => {
-      const [minD, maxD] = String(el.getAttribute("data-uq-hist-reset") || "|").split("|");
-      const defS = maxD ? shiftDay(maxD, -6) : "";
-      uiState.historyStart = minD && defS < minD ? minD : defS;
-      uiState.historyEnd = maxD || "";
-      uiState.historySwapped = false;
-    });
-    bindClick("[data-uq-tok-reset]", (el) => {
-      const [minD, maxD] = String(el.getAttribute("data-uq-tok-reset") || "|").split("|");
-      const defS = maxD ? shiftDay(maxD, -13) : "";
-      uiState.tokenStart = minD && defS < minD ? minD : defS;
-      uiState.tokenEnd = maxD || "";
-      uiState.tokenSwapped = false;
-    });
-
-    const bindDatePair = (startSel, endSel, keyStart, keyEnd, keySwapped) => {
-      const sEl = container.querySelector(startSel);
-      const eEl = container.querySelector(endSel);
-      const onChange = () => {
-        let s = sEl?.value || uiState[keyStart];
-        let e = eEl?.value || uiState[keyEnd];
-        let swapped = false;
-        if (s && e && s > e) { [s, e] = [e, s]; swapped = true; }
-        uiState[keyStart] = s;
-        uiState[keyEnd] = e;
-        uiState[keySwapped] = swapped;
-        trigger();
+    // Commit custom N-day input on Enter / blur / change / apply button (never on each keystroke!)
+    const bindDaysControl = (inputSel, applySel, stateKey, min, max, fallback) => {
+      const inp = container.querySelector(inputSel);
+      const btn = container.querySelector(applySel);
+      if (!inp) return;
+      const commit = (force = false) => {
+        const next = clampDays(inp.value, min, max, fallback);
+        const changed = next !== uiState[stateKey];
+        uiState[stateKey] = next;
+        inp.value = String(next);
+        if (changed || force) trigger();
       };
-      sEl?.addEventListener("change", onChange);
-      eEl?.addEventListener("change", onChange);
+      inp.addEventListener("click", (e) => e.stopPropagation());
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); commit(true); }
+      });
+      inp.addEventListener("change", () => commit(false));
+      inp.addEventListener("blur", () => commit(false));
+      btn?.addEventListener("click", (e) => { e.stopPropagation(); commit(true); });
     };
-    bindDatePair("[data-uq-hist-start]", "[data-uq-hist-end]", "historyStart", "historyEnd", "historySwapped");
-    bindDatePair("[data-uq-tok-start]", "[data-uq-tok-end]", "tokenStart", "tokenEnd", "tokenSwapped");
+    bindDaysControl("[data-uq-hist-days]", "[data-uq-hist-apply]", "historyDays", 1, 90, 5);
+    bindDaysControl("[data-uq-tok-days]", "[data-uq-tok-apply]", "tokenDays", 1, 180, 10);
 
     bindTooltipContainer(container.querySelector(".uq-hist-panel"), "#uqTooltip");
     bindTooltipContainer(container.querySelector(".uq-tok-chart-wrap"), "#uqTokTooltip");

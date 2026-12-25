@@ -31,21 +31,15 @@
     return spanSec <= 3 * 86400 ? fmtTsShort(tsSec) : fmtDateTick(tsSec);
   }
 
-  function filterPointsByRange(points, range, customRange = null) {
+  function filterPointsByRange(points, range, customDays = null) {
     if (!Array.isArray(points) || !points.length) return [];
     if (range === "all") return points;
-    if (range === "custom" && customRange?.startDay && customRange?.endDay) {
-      let s = customRange.startDay, e = customRange.endDay;
-      if (s > e) [s, e] = [e, s];
-      const startMs = Date.parse(`${s}T00:00:00`);
-      const endMs = Date.parse(`${e}T23:59:59.999`);
-      if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
-        const startSec = Math.floor(startMs / 1000);
-        const endSec = Math.floor(endMs / 1000);
-        return points.filter((pt) => pt[0] >= startSec && pt[0] <= endSec);
-      }
-    }
-    const days = range === "3d" ? 3 : 7;
+    const days =
+      range === "3d"
+        ? 3
+        : range === "custom"
+          ? Math.max(1, Math.min(90, Math.round(Number(customDays) || 5)))
+          : 7;
     const lastTs = points[points.length - 1][0];
     const cutoff = Math.max(Math.floor(Date.now() / 1000), lastTs) - days * 86400;
     const filtered = points.filter((pt) => pt[0] >= cutoff);
@@ -60,9 +54,9 @@
     return [...out].filter((i) => i >= 0 && i < len).sort((a, b) => a - b);
   }
 
-  function renderLongHistorySvg(seriesList, mode, range, fmtWindowLabel, tr, customRange = null) {
+  function renderLongHistorySvg(seriesList, mode, range, fmtWindowLabel, tr, customDays = null) {
     const prepared = seriesList
-      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[idx % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range, customRange) }))
+      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[idx % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range, customDays) }))
       .filter((s) => s.pts.length > 0);
     if (!prepared.length) return "";
 
@@ -199,9 +193,9 @@
       </div>`;
   }
 
-  function renderShortPulseSvg(seriesList, mode, range, fmtWindowLabel, tr, customRange = null) {
+  function renderShortPulseSvg(seriesList, mode, range, fmtWindowLabel, tr, customDays = null) {
     const prepared = seriesList
-      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[(idx + 2) % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range, customRange) }))
+      .map((s, idx) => ({ ...s, color: SERIES_PALETTE[(idx + 2) % SERIES_PALETTE.length], pts: filterPointsByRange(s.points, range, customDays) }))
       .filter((s) => s.pts.length > 0);
     if (!prepared.length) return "";
 

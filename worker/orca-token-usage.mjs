@@ -641,6 +641,15 @@ export function queryDailyUsageRange(localUsage, { startDay, endDay, engineFilte
   };
 }
 
+export function queryLastNDaysUsage(localUsage, { days = 14, nowMs = Date.now(), engineFilter = "all" } = {}) {
+  const n = Math.min(MAX_LOOKBACK_DAYS, Math.max(1, Math.round(Number(days) || 14)));
+  const base = new Date(nowMs);
+  base.setHours(0, 0, 0, 0);
+  const endDay = dayKeyLocal(base.getTime());
+  const startDay = dayKeyLocal(base.getTime() - (n - 1) * DAY_MS);
+  return { ...queryDailyUsageRange(localUsage, { startDay, endDay, engineFilter }), requestedDays: n };
+}
+
 export function collectLocalTokenUsage({
   nowMs = Date.now(),
   userDataDir = null,

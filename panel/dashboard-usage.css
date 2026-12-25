@@ -330,6 +330,7 @@ html.light {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 .uq-close-btn {
@@ -574,55 +575,60 @@ html.light {
   font-weight: 700;
 }
 
-/* Compact Custom Date Range Bar (Dual-Theme Native Inputs) */
-.uq-date-bar {
-  display: flex;
+/* Compact Inline Custom Days Input ("近 [ N ] 天 ✓") */
+.uq-days-pill {
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  padding: 5px 8px;
-  border-radius: 7px;
+  gap: 3px;
+  padding: 1.5px 4px 1.5px 6px;
+  border-radius: 6px;
   background: var(--card-sub);
   border: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.uq-date-inp {
-  padding: 2px 6px;
-  border-radius: 5px;
+.uq-days-inp {
+  width: 38px;
+  padding: 1px 3px;
+  border-radius: 4px;
   border: 1px solid var(--border);
   background: var(--input-bg);
   color: var(--fg-strong);
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 10px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
   outline: none;
-  color-scheme: dark;
-  min-width: 0;
+  appearance: textfield;
+  -moz-appearance: textfield;
 }
-html.light .uq-date-inp {
-  color-scheme: light;
+.uq-days-inp::-webkit-outer-spin-button,
+.uq-days-inp::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
-.uq-date-inp:focus {
+.uq-days-inp:focus {
   border-color: var(--cyan);
 }
-.uq-date-sep {
+.uq-days-apply {
+  border: none;
+  background: var(--chip-bg);
+  color: var(--fg-soft);
+  border-radius: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
   font-size: 10px;
-  color: var(--muted);
-}
-.uq-date-reset {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  border-radius: 5px;
-  padding: 2px 7px;
-  font-size: 9.5px;
-  font-weight: 600;
+  font-weight: 800;
+  line-height: 1;
   cursor: pointer;
-  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
-.uq-date-reset:hover {
-  border-color: var(--border-strong);
-  color: var(--fg-strong);
-}
-.uq-date-hint {
-  font-size: 9.5px;
-  color: var(--muted);
+.uq-days-apply:hover {
+  background: var(--eng-agy-bg);
+  color: var(--cyan-fg);
 }

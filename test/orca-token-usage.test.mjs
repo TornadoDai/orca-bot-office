@@ -10,6 +10,7 @@ import {
   parseAgyTranscriptBuffer,
   parsePiSessionBuffer,
   queryDailyUsageRange,
+  queryLastNDaysUsage,
 } from "../worker/orca-token-usage.mjs";
 
 // Note: All JSONL and dailyAggregates inputs below are synthetic fixtures (构造样本)
@@ -203,6 +204,23 @@ test("collectLocalTokenUsage deduplicates AGY sessions by cid, ignores transcrip
     assert.equal(qInverted.totals.totalTokens, 16_500);
     assert.deepEqual(qInverted.engines, ["antigravity"]);
     assert.equal(qInverted.byModel[0].model, "gemini-4-neon-xhigh");
+
+    // Custom last-N-days slicing (including bounds clamping 1..180 and engine filter)
+    const q1d = queryLastNDaysUsage(r3, { days: 1, nowMs: now, engineFilter: "all" });
+    assert.equal(q1d.requestedDays, 1);
+    assert.equal(q1d.days.length, 1);
+    assert.equal(q1d.totals.totalTokens, 15_200);
+
+    const q20d = queryLastNDaysUsage(r3, { days: 20, nowMs: now, engineFilter: "antigravity" });
+    assert.equal(q20d.requestedDays, 20);
+    assert.equal(q20d.days.length, 20);
+    assert.equal(q20d.totals.totalTokens, 16_500);
+
+    const qClampedLow = queryLastNDaysUsage(r3, { days: -5, nowMs: now });
+    assert.equal(qClampedLow.requestedDays, 1);
+    const qClampedHigh = queryLastNDaysUsage(r3, { days: 999, nowMs: now });
+    assert.equal(qClampedHigh.requestedDays, 180);
+    assert.equal(qClampedHigh.days.length, 180);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
     clearTokenUsageCache();

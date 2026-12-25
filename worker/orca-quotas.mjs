@@ -6,6 +6,7 @@ import {
   clearTokenUsageCache,
   collectLocalTokenUsage,
   queryDailyUsageRange,
+  queryLastNDaysUsage,
   resolveOrcaUserDataDir,
 } from "./orca-token-usage.mjs";
 
@@ -14,6 +15,7 @@ export {
   clearTokenUsageCache,
   collectLocalTokenUsage,
   queryDailyUsageRange,
+  queryLastNDaysUsage,
   resolveOrcaUserDataDir,
 };
 
