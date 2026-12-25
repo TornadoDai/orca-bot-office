@@ -1,4 +1,15 @@
-/* Refactored Subscription Quota & Token Usage Dashboard Styles (Zero backdrop-filter, Dual-Theme CSS Variables) */
+/* Refactored Subscription Quota & Token Usage Styles — Calm, Low-Noise, Zero backdrop-filter */
+
+:root {
+  --uq-sel-bg: rgba(148, 163, 184, 0.08);
+  --uq-bar-calm: rgba(100, 116, 139, 0.68);
+  --uq-bar-calm-accent: rgba(56, 189, 248, 0.72);
+}
+html.light {
+  --uq-sel-bg: rgba(15, 23, 42, 0.035);
+  --uq-bar-calm: rgba(100, 116, 139, 0.55);
+  --uq-bar-calm-accent: rgba(2, 132, 199, 0.72);
+}
 
 .uq-toolbar {
   display: flex;
@@ -15,23 +26,29 @@
   min-width: 0;
 }
 
+.uq-meta-cnt {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .uq-alert-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
   font-size: 9.5px;
-  font-weight: 800;
-  padding: 1.5px 7px;
+  font-weight: 700;
+  padding: 1px 6px;
   border-radius: 999px;
   background: var(--rose-soft-bg);
-  border: 1px solid var(--rose-soft-border);
   color: var(--rose-text);
+  white-space: nowrap;
 }
 
 .uq-seg {
   display: inline-flex;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--seg-bg);
   border: 1px solid var(--border);
   gap: 2px;
@@ -43,7 +60,7 @@
   font-size: 10px;
   font-weight: 700;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -55,11 +72,12 @@
   color: var(--fg-strong);
 }
 
-/* Account Quotas Responsive Card Grid */
+/* Account Quotas Responsive Card Grid — align-items: start eliminates height voids */
 .uq-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  align-items: start;
+  gap: 7px;
 }
 @media (max-width: 560px) {
   .uq-grid {
@@ -71,29 +89,25 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 10px;
-  border-radius: 9px;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
   background: var(--card-sub);
   border: 1px solid var(--border);
-  border-top: 2.5px solid var(--uq-accent, var(--cyan));
   cursor: pointer;
   min-width: 0;
 }
 .uq-acct-card:hover {
   border-color: var(--border-strong);
-  border-top-color: var(--uq-accent, var(--cyan));
-}
-.uq-acct-card.is-warn {
-  border-color: var(--rose-soft-border);
-  border-top-color: var(--uq-accent, var(--rose));
 }
 .uq-acct-card.is-expanded {
-  border-color: var(--uq-accent, var(--cyan));
-  box-shadow: 0 0 0 1px var(--uq-accent, var(--cyan));
+  background: var(--uq-sel-bg);
+  border-color: var(--border-strong);
+  border-left: 3px solid var(--uq-accent, var(--cyan));
+  padding-left: 8px;
 }
 .uq-acct-card.is-inactive {
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
 .uq-acct-top {
@@ -106,121 +120,124 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
   min-width: 0;
+  flex-wrap: wrap;
 }
-.uq-prov-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3.5px;
-  padding: 1.5px 7px;
-  border-radius: 5px;
-  border: 1px solid transparent;
-  font-size: 10.5px;
+.uq-prov-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.uq-prov-name {
+  font-size: 11.5px;
   font-weight: 800;
+  color: var(--fg-strong);
   white-space: nowrap;
 }
 .uq-plan-pill {
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
   text-transform: uppercase;
-  padding: 1px 5.5px;
+  padding: 0.5px 5px;
   border-radius: 4px;
   background: var(--chip-bg);
-  border: 1px solid var(--border);
-  color: var(--fg-soft);
+  color: var(--muted);
 }
 .uq-act-pill {
   font-size: 9px;
-  font-weight: 800;
-  padding: 1px 5px;
-  border-radius: 999px;
+  font-weight: 700;
+  padding: 0.5px 5px;
+  border-radius: 4px;
   background: var(--badge-hot-bg);
-  border: 1px solid var(--badge-hot-border);
   color: var(--badge-hot-fg);
 }
 .uq-inact-pill {
   font-size: 9px;
-  font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 999px;
+  font-weight: 600;
+  padding: 0.5px 5px;
+  border-radius: 4px;
   background: var(--chip-bg);
-  border: 1px solid var(--border);
   color: var(--muted);
 }
 .uq-exp-hint {
   font-size: 9.5px;
-  font-weight: 700;
-  color: var(--cyan-fg);
+  font-weight: 600;
+  color: var(--muted);
   white-space: nowrap;
   flex-shrink: 0;
 }
+.uq-acct-card:hover .uq-exp-hint,
+.uq-acct-card.is-expanded .uq-exp-hint {
+  color: var(--fg-strong);
+}
+
 .uq-acct-sub {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-top: -2px;
+  margin-top: -3px;
 }
 
-/* Quota Window Bars */
+/* Compact 2-line Quota Windows with 5px Bar */
 .uq-win-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 .uq-win-row {
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
-.uq-win-row.is-hist {
-  opacity: 0.78;
-}
 .uq-win-top {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
+}
+.uq-win-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
 }
 .uq-win-lbl {
   font-size: 10.5px;
   font-weight: 700;
-  color: var(--fg-strong);
-  min-width: 0;
+  color: var(--fg);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.uq-hist-tag {
-  font-style: normal;
-  font-size: 8.5px;
-  font-weight: 700;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--chip-bg);
-  border: 1px solid var(--border);
+.uq-win-reset {
+  font-size: 9.5px;
   color: var(--muted);
-  margin-left: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.uq-win-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 .uq-win-val {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  flex-shrink: 0;
 }
-.uq-win-val span {
-  font-size: 9.5px;
-  font-weight: 600;
-  opacity: 0.82;
-}
+.uq-win-val b { font-weight: 800; }
 .uq-win-val.ok b { color: var(--kpi-done); }
 .uq-win-val.warn b { color: var(--kpi-tok); }
 .uq-win-val.crit b { color: var(--kpi-attn); }
 
 .uq-bar-track {
-  height: 6.5px;
+  height: 5px;
   border-radius: 999px;
   background: var(--svg-track);
   overflow: hidden;
@@ -229,107 +246,99 @@
   height: 100%;
   border-radius: 999px;
 }
-.uq-bar-fill.ok { background: linear-gradient(90deg, #10b981, #34d399); }
-.uq-bar-fill.warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
-.uq-bar-fill.crit { background: linear-gradient(90deg, #e11d48, #fb7185); }
+.uq-bar-fill.ok { background: #10b981; }
+.uq-bar-fill.warn { background: #f59e0b; }
+.uq-bar-fill.crit { background: #f43f5e; }
 
-.uq-win-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 9.5px;
-  color: var(--muted);
-}
-.uq-win-reset {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .uq-pace {
   font-size: 9px;
-  font-weight: 800;
-  padding: 0.5px 5px;
+  font-weight: 700;
+  padding: 0 4.5px;
   border-radius: 4px;
+  line-height: 1.45;
   white-space: nowrap;
-  flex-shrink: 0;
 }
-.uq-pace.ok { background: var(--badge-hot-bg); color: var(--badge-hot-fg); }
-.uq-pace.steady { background: var(--chip-bg); color: var(--muted); }
 .uq-pace.warn { background: var(--eng-claude-bg); color: var(--eng-claude-fg); }
 .uq-pace.crit { background: var(--rose-soft-bg); color: var(--rose-text); }
 
 .uq-no-win {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--muted);
-  padding: 6px 0;
+  padding: 3px 0;
 }
 .uq-acct-err {
   font-size: 10px;
   color: var(--rose-text);
   background: var(--rose-soft-bg);
-  border: 1px solid var(--rose-soft-border);
-  border-radius: 6px;
-  padding: 4px 7px;
+  border-radius: 5px;
+  padding: 3px 6px;
 }
 .uq-acct-foot {
-  margin-top: auto;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px;
   font-size: 10px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .uq-acct-foot b {
   color: var(--fg-strong);
-  font-weight: 800;
+  font-weight: 700;
 }
 
-/* Inline Expanded SVG History Panel */
+/* Inline Expanded SVG History Section (no nested box walls) */
 .uq-hist-panel {
   position: relative;
   margin-top: 2px;
-  padding: 10px 11px;
-  border-radius: 9px;
-  background: var(--card-sub);
-  border: 1px solid var(--uq-accent, var(--cyan));
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .uq-hist-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .uq-hist-title {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
+  min-width: 0;
+  flex: 1;
+}
+.uq-hist-name {
+  font-size: 11px;
   font-weight: 800;
   color: var(--fg-strong);
+  white-space: nowrap;
+}
+.uq-hist-email {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   min-width: 0;
 }
-.uq-prov-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+.uq-hist-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   flex-shrink: 0;
 }
 .uq-close-btn {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--btn-bg);
-  color: var(--fg-soft);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
   font-size: 14px;
   line-height: 1;
   cursor: pointer;
@@ -339,26 +348,29 @@
   flex-shrink: 0;
 }
 .uq-close-btn:hover {
-  border-color: var(--cyan);
+  border-color: var(--border-strong);
   color: var(--fg-strong);
 }
 
 .uq-chart-block {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+}
+.uq-chart-sep {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 .uq-chart-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  flex-wrap: wrap;
 }
 .uq-chart-title {
-  font-size: 10.5px;
-  font-weight: 800;
-  color: var(--fg-strong);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--fg-soft);
 }
 .uq-chart-sub {
   font-size: 9.5px;
@@ -367,11 +379,11 @@
 .uq-hist-svg {
   width: 100%;
   height: auto;
-  max-height: 204px;
+  max-height: 196px;
   display: block;
 }
 .uq-hist-svg.short {
-  max-height: 150px;
+  max-height: 144px;
 }
 .uq-pt-hit {
   cursor: crosshair;
@@ -407,53 +419,26 @@
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.25);
 }
 
-/* Token Overview KPI Strip & Model Breakdown */
-.uq-kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-@media (max-width: 480px) {
-  .uq-kpi-item {
-    padding: 5px 7px;
-  }
-  .uq-kpi-val {
-    font-size: 13.5px;
-  }
-}
-.uq-kpi-item {
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: var(--card-sub);
-  border: 1px solid var(--border);
+/* Token Overview Borderless Summary Line & 4px Restrained Model Bars */
+.uq-summary-line {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.uq-kpi-lbl {
-  font-size: 9.5px;
-  font-weight: 700;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.uq-kpi-val {
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--fg-strong);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  margin-top: -2px;
 }
-.uq-kpi-val.c-tok { color: var(--kpi-tok); }
-.uq-kpi-val.c-done { color: var(--kpi-done); }
-.uq-kpi-val em {
-  font-style: normal;
-  font-size: 9.5px;
-  font-weight: 600;
+.uq-summary-line b {
+  color: var(--fg-strong);
+  font-weight: 800;
+}
+.uq-summary-line b.c-done {
+  color: var(--kpi-done);
+}
+.uq-sep {
+  opacity: 0.45;
 }
 
 .uq-tok-chart-wrap {
@@ -462,7 +447,7 @@
 .uq-tok-svg {
   width: 100%;
   height: auto;
-  max-height: 180px;
+  max-height: 172px;
   display: block;
 }
 
@@ -472,25 +457,35 @@
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
   font-size: 10px;
-  font-weight: 800;
-  color: var(--muted);
-  letter-spacing: 0.01em;
+  font-weight: 700;
+  color: var(--fg-soft);
 }
 .uq-sub-head .db-muted {
   font-size: 9.5px;
   font-weight: 500;
 }
-.uq-model-list {
+.uq-model-list, .uq-rank-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.uq-model-row {
+.uq-model-row, .uq-rank-row {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+.uq-rank-row {
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.uq-rank-row.clickable {
+  cursor: pointer;
+}
+.uq-rank-row.clickable:hover {
+  background: var(--card-sub);
 }
 .uq-model-top {
   display: flex;
@@ -503,7 +498,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--fg-strong);
   min-width: 0;
   overflow: hidden;
@@ -511,17 +506,70 @@
   white-space: nowrap;
 }
 .uq-model-name i {
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   flex-shrink: 0;
+}
+.uq-model-stat {
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.uq-model-stat b {
+  color: var(--fg-strong);
+  font-weight: 700;
 }
 .uq-cache-chip {
   color: var(--kpi-done);
-  font-weight: 700;
+  font-weight: 600;
 }
 .uq-scope-foot {
   font-size: 9.5px;
   color: var(--muted);
   padding-top: 2px;
+}
+
+/* Unified 4px Restrained Progress Bars for Models & Rankings */
+.uq-thin-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--svg-track);
+  overflow: hidden;
+}
+.uq-thin-fill {
+  height: 100%;
+  border-radius: 999px;
+  opacity: 0.78;
+}
+.uq-thin-fill.calm {
+  background: var(--uq-bar-calm-accent);
+  opacity: 1;
+}
+
+/* Quiet Neutral Engine Chips */
+.uq-eng-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--card-sub);
+  border: 1px solid var(--border);
+  color: var(--fg-soft);
+  font-variant-numeric: tabular-nums;
+}
+.uq-eng-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.uq-eng-chip b {
+  color: var(--fg-strong);
+  font-weight: 700;
 }

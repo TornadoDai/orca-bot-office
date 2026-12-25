@@ -1,10 +1,10 @@
 /**
  * Refactored Subscription Quota & Token Usage Dashboard Modules (Pure-SVG, Zero backdrop-filter)
- * 4 modules under `usage`:
- *   1. accountQuotas  - Multi-provider/multi-account quota cards (Left% default / Used% toggle) + inline SVG history
- *   2. tokenOverview  - Compact KPI strip + 7d/14d daily stacked bar chart + model share & cache breakdown
+ * Calm, Magpie-inspired signal-over-noise hierarchy:
+ *   1. accountQuotas  - Neutral-bordered compact quota cards (Left% default / Used% toggle) + inline SVG history
+ *   2. tokenOverview  - Single-line summary + 7d/14d daily stacked bars + restrained Top 5 model bars
  *   3. usageHeatmap   - 28-day activity heatmap + 24-hour peak usage chart
- *   4. tokenRankings  - Merged Team Token Ranking / Top Heavy Sessions tabbed card
+ *   4. tokenRankings  - Merged Team Token Ranking / Top Heavy Sessions tabbed card (unified 4px calm bars)
  */
 (function () {
   const PROVIDER_STYLE = {
@@ -62,7 +62,6 @@
   }
 
   function fmtResetCountdown(win, tr, nowMs) {
-    if (win.fromHistory && (!win.resetsAt || win.resetsAt <= nowMs)) return tr.uqHistReading;
     if (win.resetsAt && win.resetsAt > nowMs) return tr.uqResetsIn(fmtShortDur(win.resetsAt - nowMs, tr));
     if (win.resetDescription) return tr.uqResetsAt(win.resetDescription);
     return "";
@@ -102,7 +101,7 @@
     return p === eng || (eng === "opencode" && p === "opencode-go") || (eng === "mistral" && p === "mistral-vibe");
   }
 
-  /* ── 1) Account Quotas Card + Inline History Drawer ── */
+  /* ── 1) Account Quotas Card + Inline History Section ── */
 
   function renderHistoryDrawer(acct, tr) {
     const charts = window.OfficeDashboardUsageCharts;
@@ -114,53 +113,59 @@
     const body = series.length && charts
       ? `${charts.renderLongHistorySvg(longSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr)}
          ${charts.renderShortPulseSvg(shortSeries, uiState.quotaMode, uiState.historyRange, fmtWindowLabel, tr)}`
-      : `<div class="db-empty" style="border:none;padding:12px">${esc(tr.uqNoHistory)}</div>`;
+      : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.uqNoHistory)}</div>`;
 
     return `
-      <div class="uq-hist-panel" style="--uq-accent:${meta.color}">
+      <div class="uq-hist-panel">
         <div class="uq-hist-head">
           <div class="uq-hist-title">
             <span class="uq-prov-dot" style="background:${meta.color}"></span>
-            <span>${esc(meta.sym)} ${esc(acct.displayName || meta.label)}</span>
-            ${acct.email ? `<span class="db-muted">${esc(acct.email)}</span>` : ""}
-            <span class="db-scope-note">${esc(tr.uqHistTitleTag)}</span>
+            <span class="uq-hist-name">${esc(acct.displayName || meta.label)}</span>
+            ${acct.email ? `<span class="uq-hist-email">${esc(acct.email)}</span>` : ""}
           </div>
-          <button type="button" class="uq-close-btn" data-uq-close-hist="1" aria-label="Close">×</button>
+          <div class="uq-hist-ctrls">
+            <div class="uq-seg" role="group" aria-label="History range">
+              <button type="button" class="uq-seg-btn ${uiState.historyRange === "all" ? "active" : ""}" data-uq-range="all">${esc(tr.uqRangeAll)}</button>
+              <button type="button" class="uq-seg-btn ${uiState.historyRange === "7d" ? "active" : ""}" data-uq-range="7d">${esc(tr.uqRange7d)}</button>
+              <button type="button" class="uq-seg-btn ${uiState.historyRange === "3d" ? "active" : ""}" data-uq-range="3d">${esc(tr.uqRange3d)}</button>
+            </div>
+            <button type="button" class="uq-close-btn" data-uq-close-hist="1" aria-label="Close">×</button>
+          </div>
         </div>
         ${body}
         <div class="uq-tooltip" id="uqTooltip" style="display:none"></div>
       </div>`;
   }
 
-  function renderPaceBadge(pace, tr) {
+  // Signal over Noise: only surface actionable pace warnings (exhausted / fast burn)
+  function renderPaceAlert(pace, tr) {
     if (!pace) return "";
     if (pace.status === "exhausted") return `<span class="uq-pace crit">${esc(tr.uqPaceExhausted)}</span>`;
     if (pace.status === "fast") {
-      const hint = pace.depletesInMs ? ` · ${tr.uqDepletesIn(fmtShortDur(pace.depletesInMs, tr))}` : "";
+      const hint = pace.depletesInMs ? `·${tr.uqDepletesIn(fmtShortDur(pace.depletesInMs, tr))}` : "";
       return `<span class="uq-pace warn">${esc(tr.uqPaceFast + hint)}</span>`;
     }
-    if (pace.status === "spare") return `<span class="uq-pace ok">${esc(tr.uqPaceSpare)}</span>`;
-    return `<span class="uq-pace steady">${esc(tr.uqPaceSteady)}</span>`;
+    return "";
   }
 
   function renderAccountFooter(acct, tr) {
     const items = [];
     if (acct.extraUsage) {
       const eu = acct.extraUsage;
-      if (eu.unlimited) items.push(`🪙 ${esc(tr.uqExtraUnlimited)}`);
-      else if (eu.balance != null) items.push(`🪙 ${esc(tr.uqExtraBalance)}: <b>${esc(fmtBalanceNum(eu.balance))}</b> ${esc(eu.unit || "credits")}`);
+      if (eu.unlimited) items.push(esc(tr.uqExtraUnlimited));
+      else if (eu.balance != null) items.push(`${esc(tr.uqExtraBalance)} <b>${esc(fmtBalanceNum(eu.balance))}</b> ${esc(eu.unit || "credits")}`);
     }
     if (acct.prepaidBalance != null) {
       const val = typeof acct.prepaidBalance === "object" ? acct.prepaidBalance.balance ?? acct.prepaidBalance.amount : acct.prepaidBalance;
       const cur = typeof acct.prepaidBalance === "object" ? acct.prepaidBalance.currency || "" : "";
-      if (val != null) items.push(`💳 ${esc(tr.uqPrepaid)}: <b>${esc(cur)}${esc(fmtBalanceNum(val))}</b>`);
+      if (val != null) items.push(`${esc(tr.uqPrepaid)} <b>${esc(cur)}${esc(fmtBalanceNum(val))}</b>`);
     }
     if (acct.apiSpend != null) {
       const val = typeof acct.apiSpend === "object" ? acct.apiSpend.total ?? acct.apiSpend.amount : acct.apiSpend;
       const cur = typeof acct.apiSpend === "object" ? acct.apiSpend.currency || "$" : "$";
-      if (val != null) items.push(`💸 ${esc(tr.uqApiSpend)}: <b>${esc(cur)}${esc(fmtBalanceNum(val))}</b>`);
+      if (val != null) items.push(`${esc(tr.uqApiSpend)} <b>${esc(cur)}${esc(fmtBalanceNum(val))}</b>`);
     }
-    return items.length ? `<div class="uq-acct-foot">${items.map((x) => `<span>${x}</span>`).join("")}</div>` : "";
+    return items.length ? `<div class="uq-acct-foot">${items.map((x) => `<span>${x}</span>`).join(" · ")}</div>` : "";
   }
 
   function renderAccountQuotasCard(accountQuotas, filters, tr) {
@@ -183,28 +188,23 @@
     const toolbar = `
       <div class="uq-toolbar">
         <div class="uq-tb-left">
-          <span class="db-card-title">🔋 ${esc(tr.uqSecQuotas)}</span>
-          <span class="db-scope-note">${esc(tr.uqAcctCount(accounts.length))}</span>
-          ${highCnt > 0 ? `<span class="uq-alert-pill">⚠ ${esc(tr.uqHighAlert(highCnt))}</span>` : ""}
+          <span class="db-card-title">${esc(tr.uqSecQuotas)}</span>
+          <span class="uq-meta-cnt">${esc(tr.uqAcctCount(accounts.length))}</span>
+          ${highCnt > 0 ? `<span class="uq-alert-pill">${esc(tr.uqHighAlert(highCnt))}</span>` : ""}
         </div>
         <div class="uq-tb-right">
           <div class="uq-seg" role="group" aria-label="Quota mode">
             <button type="button" class="uq-seg-btn ${uiState.quotaMode === "left" ? "active" : ""}" data-uq-mode="left">${esc(tr.uqModeLeft)}</button>
             <button type="button" class="uq-seg-btn ${uiState.quotaMode === "used" ? "active" : ""}" data-uq-mode="used">${esc(tr.uqModeUsed)}</button>
           </div>
-          <div class="uq-seg" role="group" aria-label="History range">
-            <button type="button" class="uq-seg-btn ${uiState.historyRange === "all" ? "active" : ""}" data-uq-range="all">${esc(tr.uqRangeAll)}</button>
-            <button type="button" class="uq-seg-btn ${uiState.historyRange === "7d" ? "active" : ""}" data-uq-range="7d">${esc(tr.uqRange7d)}</button>
-            <button type="button" class="uq-seg-btn ${uiState.historyRange === "3d" ? "active" : ""}" data-uq-range="3d">${esc(tr.uqRange3d)}</button>
-          </div>
         </div>
       </div>`;
 
     if (!accountQuotas?.available && !rawAccounts.length) {
-      return `<div class="db-card">${toolbar}<div class="db-empty" style="border:none;padding:14px">${esc(tr.uqUnavailHint)}</div></div>`;
+      return `<div class="db-card">${toolbar}<div class="db-empty" style="border:none;padding:12px">${esc(tr.uqUnavailHint)}</div></div>`;
     }
     if (!accounts.length) {
-      return `<div class="db-card">${toolbar}<div class="db-empty" style="border:none;padding:14px">${esc(rawAccounts.length > 0 ? tr.uqEmptyFiltered : tr.uqEmptyNoLogin)}</div></div>`;
+      return `<div class="db-card">${toolbar}<div class="db-empty" style="border:none;padding:12px">${esc(rawAccounts.length > 0 ? tr.uqEmptyFiltered : tr.uqEmptyNoLogin)}</div></div>`;
     }
 
     const expandedAcct = accounts.find((a) => a.id === uiState.expandedAccountId) || null;
@@ -212,42 +212,49 @@
       const meta = provMeta(acct.provider);
       const isExpanded = expandedAcct?.id === acct.id;
       const isMulti = (providerCounts.get(acct.provider) || 0) > 1;
-      const hasWarn = acct.windows.some((w) => !w.fromHistory && w.usedPercent >= 85);
       const histCount = Object.keys(acct.history || {}).length;
+      const subText = acct.email || acct.label || "";
 
-      const winHtml = acct.windows.length
-        ? acct.windows.map((w) => {
+      // Hide expired history-only windows (e.g. 3p-5h) from live cards; still shown in expanded 5h history chart
+      const liveWindows = (acct.windows || []).filter((w) => !(w.fromHistory && (!w.resetsAt || w.resetsAt <= nowMs)));
+
+      const winHtml = liveWindows.length
+        ? liveWindows.map((w) => {
             const tone = toneByLeft(w.leftPercent);
             const shownPct = uiState.quotaMode === "left" ? w.leftPercent : w.usedPercent;
-            const unitTxt = uiState.quotaMode === "left" ? tr.uqUnitLeft : tr.uqUnitUsed;
+            const resetTxt = fmtResetCountdown(w, tr, nowMs);
+            const alertHtml = renderPaceAlert(w.pace, tr);
             return `
-              <div class="uq-win-row ${w.fromHistory ? "is-hist" : ""}">
+              <div class="uq-win-row">
                 <div class="uq-win-top">
-                  <span class="uq-win-lbl">${esc(fmtWindowLabel(w, tr))}${w.fromHistory ? ` <em class="uq-hist-tag">${esc(tr.uqHistTag)}</em>` : ""}</span>
-                  <span class="uq-win-val ${tone}"><b>${esc(fmtPct(shownPct))}</b> <span>${esc(unitTxt)}</span></span>
+                  <span class="uq-win-left">
+                    <span class="uq-win-lbl">${esc(fmtWindowLabel(w, tr))}</span>
+                    ${resetTxt ? `<span class="uq-win-reset">${esc(resetTxt)}</span>` : ""}
+                  </span>
+                  <span class="uq-win-right">
+                    ${alertHtml}
+                    <span class="uq-win-val ${tone}"><b>${esc(fmtPct(shownPct))}</b></span>
+                  </span>
                 </div>
                 <div class="uq-bar-track"><div class="uq-bar-fill ${tone}" style="width:${Math.max(0, Math.min(100, shownPct))}%"></div></div>
-                <div class="uq-win-meta">
-                  <span class="uq-win-reset">${esc(fmtResetCountdown(w, tr, nowMs))}</span>
-                  ${renderPaceBadge(w.pace, tr)}
-                </div>
               </div>`;
           }).join("")
         : `<div class="uq-no-win">${esc(acct.error || tr.uqNoWindows)}</div>`;
 
       return `
-        <div class="uq-acct-card ${isExpanded ? "is-expanded" : ""} ${hasWarn ? "is-warn" : ""} ${!acct.active ? "is-inactive" : ""}" style="--uq-accent:${meta.color}" data-uq-acct="${esc(acct.id)}">
+        <div class="uq-acct-card ${isExpanded ? "is-expanded" : ""} ${!acct.active ? "is-inactive" : ""}" style="--uq-accent:${meta.color}" data-uq-acct="${esc(acct.id)}">
           <div class="uq-acct-top">
             <div class="uq-acct-prov">
-              <span class="uq-prov-badge" style="color:${meta.color};border-color:${meta.color}55;background:${meta.color}18">${esc(meta.sym)} ${esc(acct.displayName || meta.label)}</span>
+              <span class="uq-prov-dot" style="background:${meta.color}"></span>
+              <span class="uq-prov-name">${esc(acct.displayName || meta.label)}</span>
               ${acct.planType ? `<span class="uq-plan-pill">${esc(acct.planType)}</span>` : ""}
-              ${acct.active ? `<span class="uq-act-pill ${isMulti ? "strong" : ""}">${esc(tr.uqActiveBadge)}</span>` : `<span class="uq-inact-pill">${esc(tr.uqInactiveBadge)}</span>`}
+              ${isMulti ? (acct.active ? `<span class="uq-act-pill">${esc(tr.uqActiveBadge)}</span>` : `<span class="uq-inact-pill">${esc(tr.uqInactiveBadge)}</span>`) : ""}
             </div>
-            <span class="uq-exp-hint">${histCount > 0 ? esc(isExpanded ? tr.uqHideCurve : tr.uqShowCurve) : ""}</span>
+            ${histCount > 0 ? `<span class="uq-exp-hint">${esc(isExpanded ? tr.uqHideCurve : tr.uqShowCurve)}</span>` : ""}
           </div>
-          <div class="uq-acct-sub">${esc(acct.email || acct.label || tr.uqSystemDefault)}</div>
+          ${subText ? `<div class="uq-acct-sub">${esc(subText)}</div>` : ""}
           <div class="uq-win-list">${winHtml}</div>
-          ${acct.error && acct.windows.length ? `<div class="uq-acct-err">⚠ ${esc(acct.error)}</div>` : ""}
+          ${acct.error && liveWindows.length ? `<div class="uq-acct-err">⚠ ${esc(acct.error)}</div>` : ""}
           ${renderAccountFooter(acct, tr)}
         </div>`;
     }).join("");
@@ -303,22 +310,29 @@
       avgDaily = activeDays > 0 ? Math.round(totalTokens / activeDays) : 0;
       scopeNote = tr.dbTokScope;
     } else {
-      return `<div class="db-card"><div class="db-card-head"><span class="db-card-title">🔥 ${esc(tr.uqSecTokenOverview)}</span></div><div class="db-empty" style="border:none;padding:12px">${esc(tr.dbTokHint)}</div></div>`;
+      return `<div class="db-card"><div class="db-card-head"><span class="db-card-title">${esc(tr.uqSecTokenOverview)}</span></div><div class="db-empty" style="border:none;padding:12px">${esc(tr.dbTokHint)}</div></div>`;
     }
 
-    const maxModelTok = Math.max(1, ...models.map((m) => m.totalTokens || 0));
-    const modelHtml = models.length
+    const summaryParts = [
+      `<b>${esc(fmtTokens(totalTokens))}</b> Tokens`,
+      cacheHitRate != null ? `${esc(tr.uqCacheHit)} <b class="c-done">${esc(fmtPct(cacheHitRate))}</b>` : "",
+      `${esc(tr.uqDailyAvg)} <b>${esc(fmtTokens(avgDaily))}</b> <span class="db-muted">(${activeDays}${esc(tr.uqDayShort)})</span>`,
+    ].filter(Boolean);
+
+    const topModels = models.slice(0, 5);
+    const maxModelTok = Math.max(1, ...topModels.map((m) => m.totalTokens || 0));
+    const modelHtml = topModels.length
       ? `<div class="uq-sub-head"><span>${esc(tr.uqModelBreakdown)}</span><span class="db-muted">${esc(tr.uqExcludesAgyNote)}</span></div>
-         <div class="uq-model-list">${models.slice(0, 6).map((m) => {
+         <div class="uq-model-list">${topModels.map((m) => {
            const meta = provMeta(m.engine);
-           const barPct = Math.max(4, Math.round((m.totalTokens / maxModelTok) * 100));
+           const barPct = Math.max(3, Math.round((m.totalTokens / maxModelTok) * 100));
            return `
              <div class="uq-model-row">
                <div class="uq-model-top">
                  <span class="uq-model-name"><i style="background:${meta.color}"></i>${esc(m.model)}</span>
-                 <span class="db-meter-stat"><b>${esc(fmtTokens(m.totalTokens))}</b> · ${esc(fmtPct(m.sharePct))}${m.cacheHitRate != null ? ` · <span class="uq-cache-chip">${esc(tr.uqCacheShort)} ${esc(fmtPct(m.cacheHitRate))}</span>` : ""}</span>
+                 <span class="uq-model-stat"><b>${esc(fmtTokens(m.totalTokens))}</b> · ${esc(fmtPct(m.sharePct))}${m.cacheHitRate != null ? ` · <span class="uq-cache-chip">${esc(tr.uqCacheShort)} ${esc(fmtPct(m.cacheHitRate))}</span>` : ""}</span>
                </div>
-               <div class="db-meter-track sm"><div class="db-meter-fill" style="width:${barPct}%;background:${meta.color}"></div></div>
+               <div class="uq-thin-track"><div class="uq-thin-fill" style="width:${barPct}%;background:${meta.color}"></div></div>
              </div>`;
          }).join("")}</div>`
       : `<div class="uq-scope-foot">${esc(tr.uqExcludesAgyNote)}</div>`;
@@ -331,8 +345,8 @@
       <div class="db-card uq-tok-card">
         <div class="uq-toolbar">
           <div class="uq-tb-left">
-            <span class="db-card-title">🔥 ${esc(tr.uqSecTokenOverview)}</span>
-            <span class="db-scope-note">${esc(scopeNote)}</span>
+            <span class="db-card-title">${esc(tr.uqSecTokenOverview)}</span>
+            <span class="uq-meta-cnt">${esc(scopeNote)}</span>
           </div>
           ${useLocal ? `
             <div class="uq-seg">
@@ -340,22 +354,9 @@
               <button type="button" class="uq-seg-btn ${range === "14d" ? "active" : ""}" data-uq-tok-range="14d">${esc(tr.uqRange14d)}</button>
             </div>` : ""}
         </div>
-        <div class="uq-kpi-strip">
-          <div class="uq-kpi-item">
-            <span class="uq-kpi-lbl">${esc(range === "7d" ? tr.uqTokTotal7d : tr.uqTokTotal14d)}</span>
-            <b class="uq-kpi-val c-tok">${esc(fmtTokens(totalTokens))}</b>
-          </div>
-          <div class="uq-kpi-item">
-            <span class="uq-kpi-lbl">${esc(tr.uqCacheHit)}</span>
-            <b class="uq-kpi-val c-done">${cacheHitRate != null ? esc(fmtPct(cacheHitRate)) : "—"}</b>
-          </div>
-          <div class="uq-kpi-item">
-            <span class="uq-kpi-lbl">${esc(tr.uqDailyAvg)}</span>
-            <b class="uq-kpi-val">${esc(fmtTokens(avgDaily))} <em class="db-muted">(${activeDays}${esc(tr.uqDayShort)})</em></b>
-          </div>
-        </div>
+        <div class="uq-summary-line">${summaryParts.join(`<span class="uq-sep">·</span>`)}</div>
         <div class="uq-tok-chart-wrap">
-          ${days.some((d) => d.totalTokens > 0) && charts ? charts.renderDailyTokenBarsSvg(days, engines, provMeta, fmtTokens) : `<div class="db-empty" style="border:none;padding:12px">${esc(tr.dbNoTokens)}</div>`}
+          ${days.some((d) => d.totalTokens > 0) && charts ? charts.renderDailyTokenBarsSvg(days, engines, provMeta, fmtTokens) : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`}
           <div class="uq-tooltip" id="uqTokTooltip" style="display:none"></div>
         </div>
         ${engLegend}
@@ -382,7 +383,7 @@
         const valText = e.tokens > 0
           ? `<b>${esc(fmtTokens(e.tokens))}</b> <span class="db-muted">(${e.messages})</span>`
           : `<span class="db-muted">${e.messages} ${esc(tr.dbMsgUnit)}</span>`;
-        return `<span class="db-eng-tok" style="border-color:${meta.color}55;color:${meta.color}">${esc(meta.sym)} ${esc(meta.label)} ${valText}</span>`;
+        return `<span class="uq-eng-chip"><i style="background:${meta.color}"></i>${esc(meta.label)} ${valText}</span>`;
       }).join("");
 
       const tokRows = (teams || [])
@@ -392,14 +393,14 @@
 
       const rowsHtml = tokRows.length
         ? tokRows.slice(0, 7).map((r) => {
-            const pct = Math.min(100, Math.max(r.tokens > 0 ? 5 : 0, Math.round((r.tokens / maxTok) * 100)));
+            const pct = Math.min(100, Math.max(r.tokens > 0 ? 4 : 0, Math.round((r.tokens / maxTok) * 100)));
             return `
-              <div class="db-meter-row clickable" data-card-bot="${esc(r.id)}">
+              <div class="uq-rank-row clickable" data-card-bot="${esc(r.id)}">
                 <div class="db-meter-top">
                   <span class="db-meter-name">${esc(r.name)} <span class="db-muted">(${r.sessions} ${esc(tr.dbSessUnit)})</span></span>
                   <span class="db-meter-stat"><b>${esc(fmtTokens(r.tokens))}</b> · ${r.messages} ${esc(tr.dbMsgUnit)}</span>
                 </div>
-                <div class="db-meter-track"><div class="db-meter-fill amber" style="width:${pct}%"></div></div>
+                <div class="uq-thin-track"><div class="uq-thin-fill calm" style="width:${pct}%"></div></div>
               </div>`;
           }).join("")
         : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`;
@@ -408,14 +409,14 @@
         ? `<div class="db-other-note"><span>${esc(tr.dbOtherWs)} (${tok.otherTeam.sessions} ${esc(tr.dbSessUnit)})</span><span><b>${esc(fmtTokens(tok.otherTeam.tokens))}</b> · ${tok.otherTeam.messages} ${esc(tr.dbMsgUnit)}</span></div>`
         : "";
 
-      bodyHtml = `${engChips ? `<div class="db-eng-tok-bar">${engChips}</div>` : ""}<div class="db-meter-list">${rowsHtml}</div>${otherHtml}`;
+      bodyHtml = `${engChips ? `<div class="db-eng-tok-bar">${engChips}</div>` : ""}<div class="uq-rank-list">${rowsHtml}</div>${otherHtml}`;
     } else {
       let sessions = tok.topSessions || [];
       if (filterTeamIds) sessions = sessions.filter((s) => s.teamId && filterTeamIds.has(s.teamId));
       const maxTok = Math.max(1, ...sessions.map((s) => s.tokens || 0));
       bodyHtml = sessions.length
         ? `<div class="db-sess-list">${sessions.map((s) => {
-            const pct = Math.min(100, Math.max(5, Math.round(((s.tokens || 0) / maxTok) * 100)));
+            const pct = Math.min(100, Math.max(4, Math.round(((s.tokens || 0) / maxTok) * 100)));
             return `
               <div class="db-sess-row ${s.teamId ? "clickable" : ""}" ${s.teamId ? `data-card-bot="${esc(s.teamId)}"` : ""}>
                 <div class="db-sess-top">
@@ -427,7 +428,7 @@
                   ${s.teamName ? `<span class="db-tag">${esc(s.teamName)}</span>` : ""}
                   ${s.updatedAt ? `<span class="db-muted">${esc(relTime(s.updatedAt))}</span>` : ""}
                 </div>
-                <div class="db-meter-track sm"><div class="db-meter-fill amber" style="width:${pct}%"></div></div>
+                <div class="uq-thin-track"><div class="uq-thin-fill calm" style="width:${pct}%"></div></div>
               </div>`;
           }).join("")}</div>`
         : `<div class="db-empty" style="border:none;padding:10px">${esc(tr.dbNoTokens)}</div>`;
@@ -437,8 +438,8 @@
       <div class="db-card">
         <div class="uq-toolbar">
           <div class="uq-tb-left">
-            <span class="db-card-title">🏆 ${esc(tr.uqSecRankings)}</span>
-            <span class="db-scope-note">${esc(tr.dbTokScope)}</span>
+            <span class="db-card-title">${esc(tr.uqSecRankings)}</span>
+            <span class="uq-meta-cnt">${esc(tr.dbTokScope)}</span>
           </div>
           <div class="uq-seg">
             <button type="button" class="uq-seg-btn ${tab === "teams" ? "active" : ""}" data-uq-rank-tab="teams">${esc(tr.uqTabTeams)}</button>

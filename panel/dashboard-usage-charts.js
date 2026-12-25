@@ -173,7 +173,7 @@
     return `
       <div class="uq-chart-block">
         <div class="uq-chart-head">
-          <span class="uq-chart-title">📈 ${esc(tr.uqLongChartTitle)}</span>
+          <span class="uq-chart-title">${esc(tr.uqLongChartTitle)}</span>
           <span class="uq-chart-sub">${esc(mode === "left" ? tr.uqYAxisLeft : tr.uqYAxisUsed)}</span>
         </div>
         <svg class="uq-hist-svg" viewBox="0 0 ${W} ${H}">${grid.join("")}${resetMarkers.join("")}${paths.join("")}${anomalies.join("")}${dots.join("")}${xTicks.join("")}</svg>
@@ -252,9 +252,9 @@
     });
 
     return `
-      <div class="uq-chart-block">
+      <div class="uq-chart-block uq-chart-sep">
         <div class="uq-chart-head">
-          <span class="uq-chart-title">⚡ ${esc(tr.uqShortChartTitle)}</span>
+          <span class="uq-chart-title">${esc(tr.uqShortChartTitle)}</span>
           <span class="uq-chart-sub">${esc(tr.uqShortChartSub)}</span>
         </div>
         <svg class="uq-hist-svg short" viewBox="0 0 ${W} ${H}">${grid.join("")}${shapes.join("")}${hits.join("")}${xTicks.join("")}</svg>
