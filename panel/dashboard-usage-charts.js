@@ -75,22 +75,26 @@
 
     for (const s of prepared) {
       const label = fmtWindowLabel({ id: s.bucketId, label: s.bucketId }, tr);
-      // Pre-classify each step i-1 -> i as reset, sharp-drop, or normal
+      // Pre-classify each step i-1 -> i as reset, in-cycle jump, sharp-drop, or normal
       const stepKind = new Array(s.pts.length).fill("normal");
       let cycleStartIdx = 0;
       for (let i = 1; i < s.pts.length; i++) {
         const prev = s.pts[i - 1], cur = s.pts[i];
-        const resetChanged = prev[2] && cur[2] && cur[2] > prev[2] + 60;
-        const usedResetDrop = prev[1] - cur[1] >= 15 && cur[1] <= 12;
-        if (resetChanged || usedResetDrop) {
+        const hasBothResets = Boolean(prev[2] && cur[2]);
+        const resetChanged = hasBothResets && cur[2] > prev[2] + 60;
+        const sameCycle = hasBothResets && Math.abs(cur[2] - prev[2]) <= 60;
+        const fallbackReset = !hasBothResets && prev[1] - cur[1] >= 15 && cur[1] <= 12;
+        if (resetChanged || fallbackReset) {
           stepKind[i] = "reset";
           cycleStartIdx = i;
+        } else if (sameCycle && prev[1] - cur[1] >= 35) {
+          stepKind[i] = "jump";
         } else if (cur[1] - prev[1] >= 25) {
           stepKind[i] = "drop";
         } else if (cur[1] > prev[1]) {
           // Rolling 6h rapid plunge within same cycle (>= 40% burned in <= 6h)
           let j = i - 1;
-          while (j > cycleStartIdx && cur[0] - s.pts[j - 1][0] <= 6 * 3600) j--;
+          while (j > cycleStartIdx && stepKind[j] !== "jump" && cur[0] - s.pts[j - 1][0] <= 6 * 3600) j--;
           if (cur[1] - s.pts[j][1] >= 40) {
             for (let k = j + 1; k <= i; k++) {
               if (stepKind[k] === "normal" && s.pts[k][1] > s.pts[k - 1][1]) stepKind[k] = "drop";
@@ -129,13 +133,13 @@
                  <text x="${rx.toFixed(1)}" y="${padT - 4}" text-anchor="middle" fill="var(--muted)" font-size="9">↻</text>`
               );
             }
-          } else if (stepKind[i] === "drop") {
+          } else if (stepKind[i] === "drop" || stepKind[i] === "jump") {
             flushSeg();
             mustKeep.push(i - 1, i);
             anomalies.push(
               `<line x1="${xOf(prev[0]).toFixed(1)}" y1="${yOf(prev[1]).toFixed(1)}" x2="${xOf(cur[0]).toFixed(1)}" y2="${yOf(cur[1]).toFixed(1)}" stroke="#f43f5e" stroke-width="2.4" stroke-dasharray="5 3" stroke-linecap="round"/>`
             );
-            if (i === s.pts.length - 1 || stepKind[i + 1] !== "drop") {
+            if (i === s.pts.length - 1 || stepKind[i + 1] !== stepKind[i]) {
               anomalies.push(
                 `<circle cx="${xOf(cur[0]).toFixed(1)}" cy="${yOf(cur[1]).toFixed(1)}" r="3.6" fill="var(--card)" stroke="#f43f5e" stroke-width="2"/>`
               );
@@ -191,7 +195,7 @@
     const xOf = (ts) => padL + ((ts - minTs) / (maxTs - minTs)) * plotW;
     const valOf = (used) => (mode === "left" ? 100 - used : used);
     const yOf = (used) => padT + plotH * (1 - valOf(used) / 100);
-    const baseY = padT + plotH;
+    const baseY = mode === "left" ? padT : padT + plotH;
 
     const grid = [0, 50, 100].map((v) => {
       const y = padT + plotH * (1 - v / 100);
