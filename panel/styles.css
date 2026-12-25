@@ -741,6 +741,30 @@ html:not(.light) .btn.hire-btn { color: #5eead4; }
   margin-top: 10px; padding: 9px 10px; border-radius: 9px; background: var(--modal-sub);
   border: 1px dashed var(--border-strong); display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
 }
+.om-win-preview-wrap {
+  position: relative; margin-top: 10px; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--border-strong); background: #0f172a; height: 104px;
+}
+.om-win-preview-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.om-win-preview-badge {
+  position: absolute; left: 8px; bottom: 8px; padding: 3px 9px; border-radius: 999px;
+  font-size: 10px; font-weight: 700; color: #f8fafc;
+  background: rgba(12, 18, 32, 0.78); border: 1px solid rgba(148, 163, 184, 0.35);
+}
+.om-win-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+}
+@media (max-width: 440px) { .om-win-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.om-win-city { padding: 7px 5px; gap: 3px; }
+.om-win-ico { font-size: 17px; line-height: 1.15; }
+.om-win-custom-box {
+  padding: 9px 10px; border-radius: 9px; background: var(--modal-sub);
+  border: 1px dashed var(--border-strong); display: flex; flex-direction: column; gap: 7px;
+}
+.om-win-url-row { display: flex; gap: 6px; align-items: center; }
+.om-win-url-row .om-input { flex: 1; min-width: 0; }
+.om-win-url-row .om-win-sec { flex: 0 0 66px; width: 66px; padding: 6px 5px; }
+.om-win-upload-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 
 /* Slim theme-aware scrollbars */
 ::-webkit-scrollbar { width: 6px; height: 6px; }

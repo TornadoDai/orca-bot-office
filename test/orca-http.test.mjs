@@ -10,6 +10,7 @@ import test from "node:test";
 import {
   clearProxyCache,
   detectSystemProxy,
+  fetchBinarySingleHop,
   fetchJsonWithTimeout,
   formatNetworkError,
   parseScutilProxyOutput,
@@ -248,12 +249,20 @@ function closeServer(server) {
   });
 }
 
-test("end-to-end HTTP CONNECT proxy tunnel supports HTTPS GET/POST with Proxy-Authorization", async () => {
+test("end-to-end HTTP CONNECT proxy tunnel supports HTTPS GET/POST and binary single-hop with actual tunnel bytes", async () => {
   const certInfo = createSelfSignedCert();
+  const sampleBinary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03]); // 构造：二进制 PNG 样本
+  const serverRemotePorts = [];
   const targetServer = https.createServer({ key: certInfo.key, cert: certInfo.cert }, (req, res) => {
+    serverRemotePorts.push(req.socket.remotePort);
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      if (req.url === "/snap.png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        res.end(sampleBinary);
+        return;
+      }
       const bodyStr = Buffer.concat(chunks).toString("utf8");
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
@@ -272,7 +281,15 @@ test("end-to-end HTTP CONNECT proxy tunnel supports HTTPS GET/POST with Proxy-Au
     res.end();
   });
   proxyServer.on("connect", (req, clientSocket, head) => {
-    connectLogs.push({ url: req.url, auth: req.headers["proxy-authorization"] });
+    const rec = {
+      url: req.url,
+      auth: req.headers["proxy-authorization"],
+      upstreamLocalPort: 0,
+      bytesFromClient: 0,
+      bytesFromUpstream: 0,
+      closed: false,
+    };
+    connectLogs.push(rec);
     if (req.headers["proxy-authorization"] !== expectedAuth) {
       clientSocket.write("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
       clientSocket.destroy();
@@ -280,11 +297,22 @@ test("end-to-end HTTP CONNECT proxy tunnel supports HTTPS GET/POST with Proxy-Au
     }
     const [host, port] = req.url.split(":");
     const upstream = net.connect(Number(port), host, () => {
+      rec.upstreamLocalPort = upstream.localPort;
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head?.length) upstream.write(head);
+      if (head?.length) {
+        rec.bytesFromClient += head.length;
+        upstream.write(head);
+      }
+      clientSocket.on("data", (d) => { rec.bytesFromClient += d.length; });
+      upstream.on("data", (d) => { rec.bytesFromUpstream += d.length; });
       upstream.pipe(clientSocket);
       clientSocket.pipe(upstream);
     });
+    upstream.on("close", () => {
+      rec.closed = true;
+      clientSocket.destroy();
+    });
+    clientSocket.on("close", () => upstream.destroy());
     upstream.on("error", () => clientSocket.destroy());
     clientSocket.on("error", () => upstream.destroy());
   });
@@ -320,9 +348,28 @@ test("end-to-end HTTP CONNECT proxy tunnel supports HTTPS GET/POST with Proxy-Au
     assert.equal(postRes.ok, true);
     assert.equal(postRes.json.method, "POST");
     assert.deepEqual(postRes.json.received, { liked: true });
-    assert.equal(connectLogs.length, 2);
-    assert.equal(connectLogs[0].url, `127.0.0.1:${targetPort}`);
-    assert.equal(connectLogs[0].auth, expectedAuth);
+
+    const binRes = await fetchBinarySingleHop(
+      `https://127.0.0.1:${targetPort}/snap.png`,
+      { ca: certInfo.cert },
+      5000,
+      { proxyUrl }
+    );
+    assert.equal(binRes.status, 200);
+    assert.deepEqual(binRes.buffer, sampleBinary);
+
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(connectLogs.length, 3);
+    assert.equal(serverRemotePorts.length, 3);
+    for (let i = 0; i < 3; i++) {
+      assert.equal(connectLogs[i].url, `127.0.0.1:${targetPort}`);
+      assert.equal(connectLogs[i].auth, expectedAuth);
+      assert.ok(connectLogs[i].bytesFromClient > 0, `tunnel ${i} must forward client bytes, got ${connectLogs[i].bytesFromClient}`);
+      assert.ok(connectLogs[i].bytesFromUpstream > 0, `tunnel ${i} must forward upstream bytes, got ${connectLogs[i].bytesFromUpstream}`);
+      assert.equal(serverRemotePorts[i], connectLogs[i].upstreamLocalPort, `request ${i} must arrive via proxy tunnel socket`);
+      assert.equal(connectLogs[i].closed, true, `tunnel ${i} socket must close cleanly`);
+    }
   } finally {
     await closeServer(proxyServer);
     await closeServer(targetServer);
