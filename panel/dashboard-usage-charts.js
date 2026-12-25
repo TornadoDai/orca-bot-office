@@ -35,11 +35,13 @@
     if (!Array.isArray(points) || !points.length) return [];
     if (range === "all") return points;
     const days =
-      range === "3d"
-        ? 3
-        : range === "custom"
-          ? Math.max(1, Math.min(90, Math.round(Number(customDays) || 5)))
-          : 7;
+      range === "2d"
+        ? 2
+        : range === "3d"
+          ? 3
+          : range === "custom"
+            ? Math.max(1, Math.min(90, Math.round(Number(customDays) || 5)))
+            : 7;
     const lastTs = points[points.length - 1][0];
     const cutoff = Math.max(Math.floor(Date.now() / 1000), lastTs) - days * 86400;
     const filtered = points.filter((pt) => pt[0] >= cutoff);
@@ -346,7 +348,7 @@
   }
 
   function renderUsageHeatmapCard(tok, fmtTokens, tr) {
-    if (!tok?.available) return "";
+    if (!tok?.available && !tok?.local?.hasLocalData) return "";
     const days = Array.isArray(tok.heatmap28d) ? tok.heatmap28d : [];
     const hours = Array.isArray(tok.hourly24) ? tok.hourly24 : [];
     if (!days.length && !hours.length) return "";
@@ -364,7 +366,8 @@
       const val = d.tokens || d.messages || 0;
       const ratio = val > 0 ? val / maxDayVal : 0;
       const lvl = val <= 0 ? 0 : ratio < 0.2 ? 1 : ratio < 0.48 ? 2 : ratio < 0.78 ? 3 : 4;
-      return `<rect x="${padX + c * (cell + gap)}" y="${padY + r * (cell + gap)}" width="${cell}" height="${cell}" rx="4" fill="${fills[lvl]}"><title>${esc(d.label)}: ${esc(fmtTokens(d.tokens))} tokens · ${d.sessions} sessions</title></rect>`;
+      const sessStr = d.sessions > 0 ? ` · ${d.sessions} sessions` : "";
+      return `<rect x="${padX + c * (cell + gap)}" y="${padY + r * (cell + gap)}" width="${cell}" height="${cell}" rx="4" fill="${fills[lvl]}"><title>${esc(d.label)}: ${esc(fmtTokens(d.tokens))} tokens${sessStr}</title></rect>`;
     }).join("");
 
     const hrW = 240, hrH = 88, hPadL = 6, hPadR = 6, hPadT = 10, hPadB = 18;
@@ -377,7 +380,8 @@
       const v = h.tokens || h.messages || 0;
       const bh = v > 0 ? Math.max(3, (v / maxHrVal) * hPlotH) : 2;
       const col = v <= 0 ? "var(--svg-track)" : i === peakHr ? "#f59e0b" : "#0ea5e9";
-      return `<rect x="${(hPadL + i * bw + 1).toFixed(1)}" y="${(hPadT + hPlotH - bh).toFixed(1)}" width="${Math.max(2, bw - 2).toFixed(1)}" height="${bh.toFixed(1)}" rx="1.8" fill="${col}" opacity="${v > 0 ? 0.9 : 0.7}"><title>${String(i).padStart(2, "0")}:00 — ${esc(fmtTokens(h.tokens))} tokens (${h.sessions})</title></rect>`;
+      const sessStr = h.sessions > 0 ? ` (${h.sessions})` : "";
+      return `<rect x="${(hPadL + i * bw + 1).toFixed(1)}" y="${(hPadT + hPlotH - bh).toFixed(1)}" width="${Math.max(2, bw - 2).toFixed(1)}" height="${bh.toFixed(1)}" rx="1.8" fill="${col}" opacity="${v > 0 ? 0.9 : 0.7}"><title>${String(i).padStart(2, "0")}:00 — ${esc(fmtTokens(h.tokens))} tokens${sessStr}</title></rect>`;
     }).join("");
     const hrTicks = [0, 6, 12, 18, 23].map((h) =>
       `<text x="${(hPadL + h * bw + bw / 2).toFixed(1)}" y="${hrH - 4}" text-anchor="middle" fill="var(--muted)" font-size="8" font-family="ui-monospace,monospace">${String(h).padStart(2, "0")}h</text>`
@@ -409,6 +413,7 @@
   }
 
   window.OfficeDashboardUsageCharts = {
+    filterPointsByRange,
     renderLongHistorySvg,
     renderShortPulseSvg,
     renderDailyTokenBarsSvg,

@@ -1,6 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  clearTokenDeltaCache,
+  collectClaudeDeltaUsage,
+  collectCodexDeltaUsage,
+  collectPiSessionRows,
+  getTokenDeltaCacheStats,
+  parsePiSessionBuffer,
+} from "./orca-token-delta.mjs";
+
+export { parsePiSessionBuffer };
 
 const DEFAULT_MAX_USAGE_BYTES = 64 * 1024 * 1024;
 const MAX_LOOKBACK_DAYS = 180;
@@ -13,7 +23,6 @@ const LOCAL_USAGE_FILES = [
 ];
 
 const AGY_NEEDLE = Buffer.from('"input_tokens"');
-const PI_NEEDLE = Buffer.from('"usage"');
 const RE_CREATED = /"created_at"\s*:\s*"([^"]+)"/;
 const RE_MODEL = /"model"\s*:\s*"([^"]+)"/;
 const RE_IN = /"input_tokens"\s*:\s*(\d+)/;
@@ -39,10 +48,12 @@ export function resolveOrcaUserDataDir({
 
 export function clearTokenUsageCache() {
   fileParseCache.clear();
+  clearTokenDeltaCache();
 }
 
 export function getTokenUsageCacheStats() {
-  return { entries: fileParseCache.size };
+  const delta = getTokenDeltaCacheStats();
+  return { entries: fileParseCache.size + delta.piFiles + delta.deltaFiles };
 }
 
 const round1 = (v) => Math.round(v * 10) / 10;
@@ -131,10 +142,27 @@ function addBucketRow(bucketMap, day, model, { totalTokens, inputTokens, outputT
   slot.totalInputForCache += totalInputForCache;
 }
 
+function addHourlyRow(hourlyMap, day, hour, tokens, messages = 1) {
+  if (!day || tokens <= 0 || hour < 0 || hour > 23) return;
+  const key = `${day}|${hour}`;
+  let slot = hourlyMap.get(key);
+  if (!slot) {
+    slot = { day, hour, tokens: 0, messages: 0 };
+    hourlyMap.set(key, slot);
+  }
+  slot.tokens += tokens;
+  slot.messages += messages;
+}
+
 /* ── Antigravity transcript.jsonl Parser (Strictly never reads transcript_full.jsonl) ── */
 
-export function parseAgyTranscriptBuffer(buf) {
+export function parseAgyTranscriptDetailed(buf) {
   const buckets = new Map();
+  const hourlyMap = new Map();
+  const modelTotals = new Map();
+  let sessionTotalTokens = 0;
+  let stepCount = 0;
+  let maxTsMs = 0;
   let idx = 0;
   while ((idx = buf.indexOf(AGY_NEEDLE, idx)) !== -1) {
     // Skip escaped \"input_tokens\" inside JSON string values (e.g., conversation text)
@@ -214,8 +242,31 @@ export function parseAgyTranscriptBuffer(buf) {
       cacheWriteTokens: 0,
       totalInputForCache,
     });
+    if (totalTokens > 0) {
+      addHourlyRow(hourlyMap, day, new Date(tsMs).getHours(), totalTokens, 1);
+      sessionTotalTokens += totalTokens;
+      stepCount += 1;
+      if (tsMs > maxTsMs) maxTsMs = tsMs;
+      modelTotals.set(model, (modelTotals.get(model) || 0) + totalTokens);
+    }
   }
-  return [...buckets.values()];
+  let topModel = "antigravity";
+  let topModelTok = -1;
+  for (const [m, t] of modelTotals) {
+    if (t > topModelTok) {
+      topModel = m;
+      topModelTok = t;
+    }
+  }
+  return {
+    rows: [...buckets.values()],
+    hourlyRows: [...hourlyMap.values()],
+    summary: { totalTokens: sessionTotalTokens, stepCount, updatedAt: maxTsMs || null, model: topModel },
+  };
+}
+
+export function parseAgyTranscriptBuffer(buf) {
+  return parseAgyTranscriptDetailed(buf).rows;
 }
 
 function collectAgyTranscriptRows({ userDataDir, homedir, agyBrainDirs = null, nowMs, maxBytes, log }) {
@@ -257,7 +308,7 @@ function collectAgyTranscriptRows({ userDataDir, homedir, agyBrainDirs = null, n
         if (!st.isFile() || st.size === 0 || st.size > maxBytes || st.mtimeMs < cutoffMs) continue;
         const prev = filesByCid.get(cid);
         if (!prev || st.mtimeMs > prev.mtimeMs || (st.mtimeMs === prev.mtimeMs && st.size > prev.size)) {
-          filesByCid.set(cid, { filePath, mtimeMs: st.mtimeMs, size: st.size });
+          filesByCid.set(cid, { cid, filePath, mtimeMs: st.mtimeMs, size: st.size });
         }
       }
     } catch (err) {
@@ -265,133 +316,44 @@ function collectAgyTranscriptRows({ userDataDir, homedir, agyBrainDirs = null, n
     }
   }
 
+  const baseDate = new Date(nowMs);
+  baseDate.setHours(0, 0, 0, 0);
+  const minDay14 = dayKeyLocal(baseDate.getTime() - 13 * DAY_MS);
+  const todayKey = dayKeyLocal(baseDate.getTime());
+
   const allRows = [];
-  for (const { filePath, mtimeMs, size } of filesByCid.values()) {
-    const cached = fileParseCache.get(filePath);
-    if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
-      for (const r of cached.rows) allRows.push(r);
-      continue;
-    }
-    try {
-      const rows = parseAgyTranscriptBuffer(fs.readFileSync(filePath));
-      fileParseCache.set(filePath, { mtimeMs, size, rows });
-      for (const r of rows) allRows.push(r);
-    } catch (err) {
-      log?.(`parse agy transcript failed (${path.basename(filePath)}): ${err?.message || err}`);
-    }
-  }
-  return allRows;
-}
-
-// ── Pi ~/.pi/agent/sessions/*/*.jsonl Parser ──
-
-export function parsePiSessionBuffer(buf) {
-  const buckets = new Map();
-  let idx = 0;
-  while ((idx = buf.indexOf(PI_NEEDLE, idx)) !== -1) {
-    if (idx > 0 && buf[idx - 1] === 92) {
-      idx += PI_NEEDLE.length;
-      continue;
-    }
-    let lineStart = buf.lastIndexOf(10, idx);
-    lineStart = lineStart === -1 ? 0 : lineStart + 1;
-    let lineEnd = buf.indexOf(10, idx);
-    if (lineEnd === -1) lineEnd = buf.length;
-    idx = lineEnd + 1;
-
-    let obj;
-    try {
-      obj = JSON.parse(buf.toString("utf8", lineStart, lineEnd));
-    } catch {
-      continue;
-    }
-    if (!obj || obj.type !== "message") continue;
-    const usage = obj.message?.usage || obj.usage;
-    if (!usage || typeof usage !== "object") continue;
-
-    const rawTs = obj.timestamp ?? obj.message?.timestamp;
-    const tsMs = typeof rawTs === "number" ? rawTs : Date.parse(String(rawTs || ""));
-    const day = Number.isFinite(tsMs) ? dayKeyLocal(tsMs) : null;
-    if (!day) continue;
-
-    const inputTokens = Math.max(0, Number(usage.input || 0));
-    const outputTokens = Math.max(0, Number(usage.output || 0));
-    const cacheReadTokens = Math.max(0, Number(usage.cacheRead || 0));
-    const cacheWriteTokens = Math.max(0, Number(usage.cacheWrite || 0));
-    const reasoning = Math.max(0, Number(usage.reasoning || 0));
-    const rawTot = Number(usage.totalTokens);
-    const totalTokens =
-      Number.isFinite(rawTot) && rawTot > 0
-        ? rawTot
-        : inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoning;
-    if (totalTokens <= 0) continue;
-
-    const totalInputForCache = inputTokens + cacheReadTokens + cacheWriteTokens;
-    const model = normalizeModelName(obj.message?.model || obj.model, "pi");
-    addBucketRow(buckets, day, model, {
-      totalTokens,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      totalInputForCache,
-    });
-  }
-  return [...buckets.values()];
-}
-
-function collectPiSessionRows({ homedir, piSessionsDir = null, nowMs, maxBytes, log }) {
-  const baseDir = piSessionsDir || (homedir ? path.join(homedir, ".pi", "agent", "sessions") : null);
-  if (!baseDir) return [];
-  const cutoffMs = nowMs - MAX_LOOKBACK_DAYS * DAY_MS;
-  const allRows = [];
-
-  let subDirs = [];
-  try {
-    if (!fs.existsSync(baseDir)) return [];
-    subDirs = fs.readdirSync(baseDir);
-  } catch (err) {
-    log?.(`scan pi sessions failed: ${err?.message || err}`);
-    return [];
-  }
-
-  for (const sub of subDirs) {
-    const subPath = path.join(baseDir, sub);
-    let stSub;
-    try {
-      stSub = fs.statSync(subPath);
-    } catch {
-      continue;
-    }
-    const files = stSub.isDirectory()
-      ? fs.readdirSync(subPath).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(subPath, f))
-      : sub.endsWith(".jsonl")
-        ? [subPath]
-        : [];
-
-    for (const filePath of files) {
-      let st;
+  const allHourly = [];
+  const sessions = [];
+  for (const { cid, filePath, mtimeMs, size } of filesByCid.values()) {
+    let parsed = fileParseCache.get(filePath);
+    if (!parsed || parsed.mtimeMs !== mtimeMs || parsed.size !== size || !parsed.summary) {
       try {
-        st = fs.statSync(filePath);
-      } catch {
-        continue;
-      }
-      if (!st.isFile() || st.size === 0 || st.size > maxBytes || st.mtimeMs < cutoffMs) continue;
-      const cached = fileParseCache.get(filePath);
-      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-        for (const r of cached.rows) allRows.push(r);
-        continue;
-      }
-      try {
-        const rows = parsePiSessionBuffer(fs.readFileSync(filePath));
-        fileParseCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, rows });
-        for (const r of rows) allRows.push(r);
+        const detail = parseAgyTranscriptDetailed(fs.readFileSync(filePath));
+        parsed = { mtimeMs, size, ...detail };
+        fileParseCache.set(filePath, parsed);
       } catch (err) {
-        log?.(`parse pi session failed (${path.basename(filePath)}): ${err?.message || err}`);
+        log?.(`parse agy transcript failed (${path.basename(filePath)}): ${err?.message || err}`);
+        continue;
       }
     }
+    let tokens14d = 0;
+    for (const r of parsed.rows) {
+      allRows.push(r);
+      if (r.day >= minDay14 && r.day <= todayKey) tokens14d += r.totalTokens;
+    }
+    for (const h of parsed.hourlyRows) allHourly.push(h);
+    if (parsed.summary.totalTokens > 0) {
+      sessions.push({
+        cid,
+        totalTokens: parsed.summary.totalTokens,
+        tokens14d,
+        stepCount: parsed.summary.stepCount,
+        updatedAt: parsed.summary.updatedAt || mtimeMs,
+        model: parsed.summary.model,
+      });
+    }
   }
-  return allRows;
+  return { rows: allRows, hourlyRows: allHourly, sessions };
 }
 
 /* ── Unified Multi-Engine Aggregation (180d dailyAll + 14d/7d rollups) ── */
@@ -650,12 +612,53 @@ export function queryLastNDaysUsage(localUsage, { days = 14, nowMs = Date.now(),
   return { ...queryDailyUsageRange(localUsage, { startDay, endDay, engineFilter }), requestedDays: n };
 }
 
+function buildHourly24FromEngineRows(hourlyByEngine, nowMs) {
+  const base = new Date(nowMs);
+  base.setHours(0, 0, 0, 0);
+  const minDay14 = dayKeyLocal(base.getTime() - 13 * DAY_MS);
+  const todayKey = dayKeyLocal(base.getTime());
+  const hourly24 = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    tokens: 0,
+    messages: 0,
+    sessions: 0,
+    byEngine: {},
+  }));
+  for (const [engine, rows] of Object.entries(hourlyByEngine || {})) {
+    if (!Array.isArray(rows)) continue;
+    for (const r of rows) {
+      if (!r || r.tokens <= 0 || r.hour < 0 || r.hour > 23) continue;
+      if (r.day < minDay14 || r.day > todayKey) continue;
+      hourly24[r.hour].tokens += r.tokens;
+      hourly24[r.hour].messages += r.messages || 0;
+      hourly24[r.hour].byEngine[engine] = (hourly24[r.hour].byEngine[engine] || 0) + r.tokens;
+    }
+  }
+  return hourly24;
+}
+
+function summarizeWorktreeTotals14d(worktreeRows, nowMs) {
+  const base = new Date(nowMs);
+  base.setHours(0, 0, 0, 0);
+  const minDay14 = dayKeyLocal(base.getTime() - 13 * DAY_MS);
+  const todayKey = dayKeyLocal(base.getTime());
+  const byWs = new Map();
+  for (const r of worktreeRows || []) {
+    if (!r || !r.worktreeId || r.totalTokens <= 0) continue;
+    if (r.day < minDay14 || r.day > todayKey) continue;
+    byWs.set(r.worktreeId, (byWs.get(r.worktreeId) || 0) + r.totalTokens);
+  }
+  return [...byWs.entries()].map(([worktreeId, tokens]) => ({ worktreeId, tokens }));
+}
+
 export function collectLocalTokenUsage({
   nowMs = Date.now(),
   userDataDir = null,
   homedir = undefined,
   agyBrainDirs = null,
   piSessionsDir = null,
+  claudeProjectsDir = null,
+  codexSessionsDir = null,
   maxBytes = DEFAULT_MAX_USAGE_BYTES,
   log = null,
 } = {}) {
@@ -663,6 +666,10 @@ export function collectLocalTokenUsage({
   const effectiveHome = isolatedTestMode ? null : (homedir ?? os.homedir());
   const dir = resolveOrcaUserDataDir({ userDataDir, homedir: effectiveHome || os.homedir() });
   const engineRowsMap = {};
+  const usageFileState = {
+    claude: { exists: false, lastScanCompletedAt: null, worktreeRows: [] },
+    codex: { exists: false, lastScanCompletedAt: null, worktreeRows: [] },
+  };
 
   if (dir) {
     for (const spec of LOCAL_USAGE_FILES) {
@@ -674,33 +681,108 @@ export function collectLocalTokenUsage({
           if (st.size > maxBytes) log?.(`skipping ${spec.filename}: exceeds ${maxBytes} bytes`);
           continue;
         }
-        const cached = fileParseCache.get(filePath);
-        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-          if (cached.rows.length > 0) engineRowsMap[spec.engine] = cached.rows;
-          continue;
-        }
-        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-        const buckets = new Map();
-        if (Array.isArray(parsed?.dailyAggregates)) {
-          for (const rawRow of parsed.dailyAggregates) {
-            const r = parseDailyAggregateRow(rawRow);
-            if (r) addBucketRow(buckets, r.day, r.model, r);
+        let parsedCache = fileParseCache.get(filePath);
+        if (!parsedCache || parsedCache.mtimeMs !== st.mtimeMs || parsedCache.size !== st.size || !("lastScanCompletedAt" in parsedCache)) {
+          const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+          const buckets = new Map();
+          const wsBuckets = new Map();
+          if (Array.isArray(parsed?.dailyAggregates)) {
+            for (const rawRow of parsed.dailyAggregates) {
+              const r = parseDailyAggregateRow(rawRow);
+              if (!r) continue;
+              addBucketRow(buckets, r.day, r.model, r);
+              const wtId = rawRow?.worktreeId ? String(rawRow.worktreeId).trim() : "";
+              if (wtId && r.totalTokens > 0) {
+                const wk = `${r.day}|${wtId}`;
+                const prev = wsBuckets.get(wk);
+                if (prev) prev.totalTokens += r.totalTokens;
+                else wsBuckets.set(wk, { day: r.day, worktreeId: wtId, totalTokens: r.totalTokens });
+              }
+            }
           }
+          const rawScanTs = Number(parsed?.scanState?.lastScanCompletedAt);
+          parsedCache = {
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            rows: [...buckets.values()],
+            lastScanCompletedAt: Number.isFinite(rawScanTs) && rawScanTs > 0 ? rawScanTs : null,
+            worktreeRows: [...wsBuckets.values()],
+          };
+          fileParseCache.set(filePath, parsedCache);
         }
-        const rows = [...buckets.values()];
-        fileParseCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, rows });
-        if (rows.length > 0) engineRowsMap[spec.engine] = rows;
+        if (parsedCache.rows.length > 0) engineRowsMap[spec.engine] = [...parsedCache.rows];
+        if (usageFileState[spec.engine]) {
+          usageFileState[spec.engine] = {
+            exists: true,
+            lastScanCompletedAt: parsedCache.lastScanCompletedAt,
+            worktreeRows: parsedCache.worktreeRows,
+          };
+        }
       } catch (err) {
         log?.(`collectLocalTokenUsage(${spec.filename}) skipped: ${err?.message || err}`);
       }
     }
   }
 
-  const agyRows = collectAgyTranscriptRows({ userDataDir: dir, homedir: effectiveHome, agyBrainDirs, nowMs, maxBytes, log });
-  if (agyRows.length > 0) engineRowsMap.antigravity = agyRows;
+  // Real-time incremental delta补扫 for Claude & Codex (eliminates 1~2h Orca scan lag)
+  const claudeDelta = collectClaudeDeltaUsage({
+    homedir: effectiveHome,
+    claudeProjectsDir,
+    lastScanCompletedAt: usageFileState.claude.lastScanCompletedAt,
+    usageFileExists: usageFileState.claude.exists,
+    nowMs,
+    log,
+  });
+  if (claudeDelta.rows.length > 0) {
+    engineRowsMap.claude = [...(engineRowsMap.claude || []), ...claudeDelta.rows];
+  }
 
-  const piRows = collectPiSessionRows({ homedir: effectiveHome, piSessionsDir, nowMs, maxBytes, log });
-  if (piRows.length > 0) engineRowsMap.pi = piRows;
+  const codexDelta = collectCodexDeltaUsage({
+    homedir: effectiveHome,
+    codexSessionsDir,
+    lastScanCompletedAt: usageFileState.codex.lastScanCompletedAt,
+    usageFileExists: usageFileState.codex.exists,
+    nowMs,
+    log,
+  });
+  if (codexDelta.rows.length > 0) {
+    engineRowsMap.codex = [...(engineRowsMap.codex || []), ...codexDelta.rows];
+  }
 
-  return aggregateLocalDailyUsage(engineRowsMap, { nowMs });
+  const agy = collectAgyTranscriptRows({ userDataDir: dir, homedir: effectiveHome, agyBrainDirs, nowMs, maxBytes, log });
+  if (agy.rows.length > 0) engineRowsMap.antigravity = agy.rows;
+
+  const pi = collectPiSessionRows({ homedir: effectiveHome, piSessionsDir, nowMs, maxBytes, log });
+  if (pi.rows.length > 0) engineRowsMap.pi = pi.rows;
+
+  const aggregated = aggregateLocalDailyUsage(engineRowsMap, { nowMs });
+  const hourly24 = buildHourly24FromEngineRows(
+    {
+      antigravity: agy.hourlyRows,
+      pi: pi.hourlyRows,
+      claude: claudeDelta.hourlyRows,
+      codex: codexDelta.hourlyRows,
+    },
+    nowMs
+  );
+
+  return {
+    ...aggregated,
+    hourly24,
+    deltaInfo: {
+      claudeLastScanAt: usageFileState.claude.lastScanCompletedAt,
+      codexLastScanAt: usageFileState.codex.lastScanCompletedAt,
+      claudeDeltaTokens: claudeDelta.deltaTokens,
+      codexDeltaTokens: codexDelta.deltaTokens,
+      claudeFullScan: claudeDelta.fullScan,
+      codexFullScan: codexDelta.fullScan,
+    },
+    _attribution: {
+      agySessions: agy.sessions,
+      worktreeTotals14d: {
+        claude: summarizeWorktreeTotals14d(usageFileState.claude.worktreeRows, nowMs),
+        codex: summarizeWorktreeTotals14d(usageFileState.codex.worktreeRows, nowMs),
+      },
+    },
+  };
 }
